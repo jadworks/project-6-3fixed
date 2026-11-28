@@ -28,6 +28,9 @@ export type Action =
   | 'mask'
   | 'holster'
   | 'inspect'
+  | 'horn'
+  | 'headlights'
+  | 'focus'
 
 export type InputMethod = 'keyboard' | 'gamepad' | 'touch'
 
@@ -48,7 +51,7 @@ const KEY_BINDINGS: Record<Action, string[]> = {
   weather: ['KeyT'],
   wheel: ['Tab'],
   stats: ['KeyJ'],
-  recruit: ['KeyG', 'KeyH'],
+  recruit: ['KeyG'],
   attach: ['KeyB'],
   aim: [],
   cover: ['KeyQ'],
@@ -56,6 +59,9 @@ const KEY_BINDINGS: Record<Action, string[]> = {
   mask: ['KeyV'],
   holster: ['KeyX'],
   inspect: ['AltLeft'],
+  horn: ['KeyH'],
+  headlights: ['KeyL'],
+  focus: ['CapsLock', 'KeyU'],
 }
 
 const MOVE_KEYS = {
@@ -93,6 +99,9 @@ const PAD_BINDINGS: Record<Action, number[]> = {
   mask: [],
   holster: [],
   inspect: [],
+  horn: [],
+  headlights: [],
+  focus: [],
 }
 
 function clamp1(v: number): number {
@@ -227,14 +236,19 @@ export class Input {
     }
     on(window, 'keydown', e => {
       if (e.repeat) return
+      const target = e.target as (HTMLElement & { isContentEditable?: boolean }) | null
+      const typing = Boolean(
+        target?.matches?.('input, textarea, select, [contenteditable], [contenteditable="true"]')
+        || target?.isContentEditable,
+      )
+      if (typing) return
       this.keys.add(e.code)
       this.method = 'keyboard'
       for (const [action, codes] of Object.entries(KEY_BINDINGS) as [Action, string[]][]) {
         if (codes.includes(e.code)) this.pressed_.add(action)
       }
       // Keep the page from scrolling or tabbing away while in game controls.
-      const typing = (e.target as HTMLElement | null)?.matches?.('input, textarea')
-      if (!typing && (e.code === 'Space' || e.code === 'Tab' || e.code.startsWith('Arrow'))) e.preventDefault()
+      if (e.code === 'Space' || e.code === 'Tab' || e.code.startsWith('Arrow')) e.preventDefault()
     })
     on(window, 'keyup', e => this.keys.delete(e.code))
     on(window, 'blur', () => {
@@ -263,6 +277,10 @@ export class Input {
         if (e.button === 0) {
           this.pressed_.add('shoot')
           this.mouseFireHeld = true
+        }
+        if (e.button === 1) {
+          e.preventDefault()
+          this.pressed_.add('focus')
         }
         if (e.button === 2) {
           this.pressed_.add('aim')
@@ -311,6 +329,13 @@ export class Input {
     if (down && !this.touchButtons.has(action)) this.pressed_.add(action)
     if (down) this.touchButtons.add(action)
     else this.touchButtons.delete(action)
+  }
+
+  /** Clear active touch axes/buttons without changing `input.method` (safe for desktop pause/reset). */
+  clearTouch(): void {
+    this.touchMove.x = 0
+    this.touchMove.y = 0
+    this.touchButtons.clear()
   }
 
   /** Trigger dual-rumble haptic pulse on the active controller when supported. */

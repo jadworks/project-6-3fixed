@@ -522,4 +522,132 @@ describe('Vice Bay contracts', () => {
     clearPendingCloudSync()
     expect(hasPendingCloudSync()).toBe(false)
   })
+
+  it('prevents patrol units from arriving before the configured dispatchLatency elapses against the game clock', () => {
+    const latency = 7.5
+    const heat = new HeatSystem({ dispatchLatencySeconds: latency })
+    const life = new CityLife(new THREE.Scene())
+    life.setDispatchLatency(latency)
+
+    const crimePos = new THREE.Vector3(0, 0.2, 18)
+    heat.reportCrime(crimePos, 2, { immediate: true, policeSeePlayer: false })
+    expect(heat.getHudState().dispatchLatency).toBeCloseTo(latency, 2)
+    expect(heat.getHudState().dispatchEta).toBeCloseTo(latency, 2)
+
+    let gameClock = 0
+    const dt = 0.1
+    // First tick registers the 911 alert -> wanted transitions 0 -> 2 and sets ETA = latency
+    life.update(dt, crimePos, heat.wanted, crimePos, false)
+    gameClock += dt
+    const initialStatus = life.getPatrolArrivalStatus(crimePos, heat.wanted)
+    expect(initialStatus.latency).toBeCloseTo(latency, 2)
+    expect(initialStatus.arrived).toBe(false)
+    expect(initialStatus.nearestDistance).toBeGreaterThanOrEqual(30)
+
+    // Advance clock up to just before the configured latency finishes (7.3s < 7.5s)
+    while (gameClock < latency - 0.15) {
+      heat.update(dt, crimePos, false, false)
+      life.update(dt, crimePos, heat.wanted, crimePos, false)
+      gameClock += dt
+      const status = life.getPatrolArrivalStatus(crimePos, heat.wanted)
+      expect(status.arrived).toBe(false)
+      expect(status.eta).toBeGreaterThan(0)
+      expect(status.nearestDistance).toBeGreaterThanOrEqual(30)
+      expect(life.getDamage(crimePos, dt, heat.wanted)).toBe(0)
+    }
+
+    // Advance past the latency period so patrol units complete their approach to the scene
+    for (let i = 0; i < 60; i += 1) {
+      heat.update(dt, crimePos, false, false)
+      life.update(dt, crimePos, heat.wanted, crimePos, false)
+      gameClock += dt
+    }
+    expect(gameClock).toBeGreaterThan(latency)
+    const arrivedStatus = life.getPatrolArrivalStatus(crimePos, heat.wanted)
+    expect(arrivedStatus.eta).toBe(0)
+    expect(arrivedStatus.arrived).toBe(true)
+    expect(arrivedStatus.nearestDistance).toBeLessThanOrEqual(30)
+  })
+
+  it('supports the 11-contract catalog with fragile vehicles, time limits, eliminations, survival countdowns, and map markers', async () => {
+    const { MISSIONS_CATALOG } = await import('../src/game/missionLogic')
+    expect(MISSIONS_CATALOG).toHaveLength(11)
+    expect(new Set(MISSIONS_CATALOG.map(m => m.id)).size).toBe(11)
+
+    const director = new MissionDirector(new THREE.Scene())
+    const markers = director.getAvailableMarkers(['intro', 'stunt'])
+    expect(markers).toHaveLength(11)
+    expect(markers.find(m => m.id === 'intro')?.completed).toBe(true)
+    expect(markers.find(m => m.id === 'ocean_dash')?.completed).toBe(false)
+
+    // Fragile vehicle failure on hot_cargo
+    director.start('hot_cargo')
+    const tracker = director.getHudTracker(new THREE.Vector3(0, 0, 150))
+    expect(tracker.active).toBe(true)
+    expect(tracker.targetHpPct).toBe(100)
+    expect(tracker.distanceM).toBeGreaterThan(0)
+    director.update(1, new THREE.Vector3(0, 0, 150), true, 10, false, { vehicleHealth: 0 })
+    expect(director.current).toBeNull()
+    expect(director.consumeOutcome()).toMatchObject({ status: 'failed', id: 'hot_cargo', reason: 'Contract vehicle destroyed' })
+
+    // Time limit expiration on ocean_dash (60s)
+    director.start('ocean_dash')
+    director.update(61, new THREE.Vector3(0, 0, 0), true, 12)
+    expect(director.current).toBeNull()
+    expect(director.consumeOutcome()).toMatchObject({ status: 'failed', id: 'ocean_dash', reason: 'Time limit expired' })
+
+    // Elimination contract: reach zone -> spawn stage trigger -> eliminate remaining enemies
+    director.start('street_cleanup')
+    expect(director.update(1, new THREE.Vector3(-70, 0, 22), false, 0)).toBeNull()
+    const stageTrigger = director.consumeStageTrigger()
+    expect(stageTrigger?.spawnEliminationWave?.id).toBe('street_cleanup')
+    expect(director.update(1, new THREE.Vector3(-70, 0, 22), false, 0, false, { enemiesRemaining: 2 })).toBeNull()
+    const elimResult = director.update(1, new THREE.Vector3(-70, 0, 22), false, 0, false, { enemiesRemaining: 0 })
+    expect(elimResult).toMatchObject({ id: 'street_cleanup', reward: 3200 })
+
+    // Survival contract: endure 45s countdown then clear wanted stars
+    director.start('most_wanted')
+    expect(director.update(46, new THREE.Vector3(0, 0, 16), false, 0, false, { wanted: 4 })).toBeNull()
+    expect(director.update(1, new THREE.Vector3(-105, 0, 85), false, 0, false, { wanted: 2 })).toBeNull()
+    const survivalResult = director.update(1, new THREE.Vector3(-105, 0, 85), false, 0, false, { wanted: 0 })
+    expect(survivalResult).toMatchObject({ id: 'most_wanted', reward: 6000 })
+  })
+
+  it('triggers store threshold shoplifting witnesses only on exit with unpaid merchandise and scales HeatSystem cooldown by LKP search zone containment', async () => {
+    const { WitnessManager: CoreWitnessManager } = await import('../src/systems/WitnessManager')
+    const wm = new CoreWitnessManager()
+    wm.registerNpc('cashier-1', new THREE.Vector3(5, 0, 5), true)
+
+    // Still inside store -> does not trigger shoplift alert
+    const inside = wm.evaluateStoreThresholdShoplift({
+      wasInsideStore: true,
+      isInsideStore: true,
+      carriedItemLabel: 'Body Armor',
+      thresholdPos: new THREE.Vector3(2, 0, 4),
+    })
+    expect(inside.triggered).toBe(false)
+
+    // Crossing out with unpaid item immediately starts witness report
+    const exited = wm.evaluateStoreThresholdShoplift({
+      wasInsideStore: true,
+      isInsideStore: false,
+      carriedItemLabel: 'Body Armor',
+      thresholdPos: new THREE.Vector3(2, 0, 4),
+    })
+    expect(exited.triggered).toBe(true)
+    expect(exited.started).toBe(true)
+    expect(exited.witnessId).toBe('cashier-1')
+
+    // Search zone containment slows cooldown inside LKP when patrols <= 85m, accelerates outside
+    const heatInside = new HeatSystem({ dispatchLatencySeconds: 0 })
+    const heatOutside = new HeatSystem({ dispatchLatencySeconds: 0 })
+    const lkp = new THREE.Vector3(0, 0, 0)
+    heatInside.reportCrime(lkp, 2, { immediate: true, policeSeePlayer: false })
+    heatOutside.reportCrime(lkp, 2, { immediate: true, policeSeePlayer: false })
+
+    heatInside.update(4.0, new THREE.Vector3(10, 0, 0), false, false, 1.0, { nearestPatrolDist: 40 })
+    heatOutside.update(4.0, new THREE.Vector3(120, 0, 0), false, false, 1.0, { nearestPatrolDist: 40 })
+
+    expect(heatOutside.getHudState().cooldownProgress).toBeGreaterThan(heatInside.getHudState().cooldownProgress * 2.5)
+  })
 })

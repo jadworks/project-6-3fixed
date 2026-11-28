@@ -240,6 +240,36 @@ export class WitnessManager {
     return { started, fleeingIds, witnessId }
   }
 
+  /**
+   * Detects when a suspect carrying an unpaid store item crosses out of the store threshold
+   * (wasInsideStore -> !isInsideStore) and immediately alerts nearby civilian witnesses.
+   */
+  evaluateStoreThresholdShoplift(input: {
+    wasInsideStore: boolean
+    isInsideStore: boolean
+    carriedItemLabel: string | null
+    thresholdPos: THREE.Vector3
+    severity?: number
+    radius?: number
+    observation?: Partial<WitnessObservation>
+  }): { triggered: boolean; started: boolean; fleeingIds: string[]; witnessId: string | null } {
+    if (!input.wasInsideStore || input.isInsideStore || !input.carriedItemLabel) {
+      return { triggered: false, started: false, fleeingIds: [], witnessId: null }
+    }
+    const res = this.notifyCrime(
+      input.thresholdPos,
+      input.severity ?? 1,
+      input.radius ?? this.radius,
+      input.observation ?? {},
+    )
+    return {
+      triggered: true,
+      started: res.started,
+      fleeingIds: res.fleeingIds,
+      witnessId: res.witnessId,
+    }
+  }
+
   /** Advance witness 3.5-second 911 timers, checking 45m radius and building LOS. */
   update(dt: number, suspectPos: THREE.Vector3): { completed: WitnessDispatchEvent | null; cancelled: WitnessCancelEvent | null } {
     let completed: WitnessDispatchEvent | null = null

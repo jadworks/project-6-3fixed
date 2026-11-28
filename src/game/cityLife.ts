@@ -5,6 +5,7 @@ import type { WorldCollider } from './viceWorld'
 import { hasLineOfSight, worldRayDistance } from './worldCollision'
 import { WITNESS_CALL_SECONDS, WITNESS_RADIUS, WitnessManager, type WitnessObservation } from './witnessManager'
 import { applyRagdollImpulse, createRagdollRig, stepRagdoll, type RagdollHitZone, type RagdollRig } from './ragdoll'
+import { resolvePatrolAiState, type PatrolAiState } from './policeKnowledge'
 
 /**
  * Lightweight city-life simulation for a flat, y=0 city. Integration:
@@ -39,6 +40,7 @@ export type PoliceRadarUnit = {
   fovDeg: number
   kind: 'cop' | 'patrol' | 'swat' | 'heli' | 'military'
   inSight: boolean
+  aiState: PatrolAiState
 }
 
 export type WitnessEventState = {
@@ -97,6 +99,16 @@ type Pedestrian = {
   ragdoll: RagdollRig
   droppedWeapon?: THREE.Mesh
   disarmedTimer: number
+  dead: boolean
+}
+
+type StreetLootDrop = {
+  mesh: THREE.Mesh
+  x: number
+  z: number
+  cash: number
+  ammo: number
+  life: number
 }
 
 type Vehicle = {
@@ -221,6 +233,10 @@ export class CityLife {
   private policeResponseEta = 0
   private dispatchLatencySeconds = CONFIG.police.dispatchLatencySeconds
   private highHeatDispatchLatencySeconds = CONFIG.police.highHeatDispatchLatencySeconds
+  private readonly lootDrops: StreetLootDrop[] = []
+  private readonly lootGeo = new THREE.BoxGeometry(0.38, 0.16, 0.24)
+  private readonly lootCashMat = new THREE.MeshBasicMaterial({ color: '#5df2a5' })
+  private readonly lootAmmoMat = new THREE.MeshBasicMaterial({ color: '#ffcf5c' })
 
   constructor(scene: THREE.Scene) {
     this.group.name = 'City life'
@@ -313,6 +329,53 @@ export class CityLife {
       }
     }
     return true
+  }
+
+  /**
+   * Detect when a player carrying an unpaid store item crosses outside a store's doorway threshold,
+   * immediately alerting nearby civilian witnesses within 45m LOS and setting them to shocked -> 911 reporting.
+   */
+  notifyStoreThresholdCrossing(
+    thresholdOrigin: THREE.Vector3,
+    opts: {
+      wasInsideStore: boolean
+      isInsideStore: boolean
+      carriedItemLabel: string | null
+      severity?: number
+      observation?: Partial<WitnessObservation>
+    },
+  ): { triggered: boolean; witnessStarted: boolean } {
+    for (const person of this.people) {
+      this.witnessManager.syncActorPose(person.id, person.root.position, person.active, person.down)
+    }
+    const res = this.witnessManager.evaluateStoreThresholdShoplift({
+      wasInsideStore: opts.wasInsideStore,
+      isInsideStore: opts.isInsideStore,
+      carriedItemLabel: opts.carriedItemLabel,
+      thresholdPos: thresholdOrigin,
+      severity: opts.severity ?? 1,
+      observation: opts.observation,
+    })
+    if (!res.triggered) return { triggered: false, witnessStarted: false }
+    if (res.started) {
+      for (const person of this.people) {
+        const actor = this.witnessManager.getActor(person.id)
+        if (!actor) continue
+        if (actor.id === res.witnessId) {
+          person.witnessState = actor.state
+          person.shockTimer = actor.shockTimer
+          person.reportTimer = actor.reportTimer
+          person.reportSeverity = actor.reportSeverity
+          person.reportOrigin.copy(thresholdOrigin)
+          person.danger.copy(thresholdOrigin)
+        } else if (res.fleeingIds.includes(actor.id)) {
+          person.witnessState = 'fleeing'
+          person.danger.copy(thresholdOrigin)
+          person.flee = Math.max(person.flee, 6 + this.random() * 2)
+        }
+      }
+    }
+    return { triggered: true, witnessStarted: res.started }
   }
 
   /**
@@ -415,6 +478,7 @@ export class CityLife {
         fovDeg: copFovDeg,
         kind: 'cop',
         inSight,
+        aiState: resolvePatrolAiState(level, this.policeResponseEta, inSight),
       })
     }
 
@@ -434,6 +498,7 @@ export class CityLife {
         fovDeg: carFovDeg,
         kind: car.role === 'military' ? 'military' : car.role === 'swat' ? 'swat' : 'patrol',
         inSight,
+        aiState: resolvePatrolAiState(level, this.policeResponseEta, inSight),
       })
     }
 
@@ -451,6 +516,7 @@ export class CityLife {
         fovDeg: 360,
         kind: 'heli',
         inSight,
+        aiState: resolvePatrolAiState(level, this.policeResponseEta, inSight),
       })
     }
     return units
@@ -522,6 +588,24 @@ export class CityLife {
   /** Remaining seconds before newly dispatched police reach full combat readiness. */
   getDispatchEta(): number {
     return this.policeResponseEta
+  }
+
+  /** Patrol dispatch arrival status against the configured dispatch latency timer. */
+  getPatrolArrivalStatus(target: THREE.Vector3, wanted: number): {
+    eta: number
+    latency: number
+    arrived: boolean
+    nearestDistance: number
+  } {
+    const level = levelOf(wanted)
+    const latency = level >= 4 ? this.highHeatDispatchLatencySeconds : this.dispatchLatencySeconds
+    const nearestDistance = this.nearestPursuerDistance(target, level)
+    return {
+      eta: this.policeResponseEta,
+      latency,
+      arrived: level > 0 && this.policeResponseEta <= 0 && nearestDistance <= 30,
+      nearestDistance,
+    }
   }
 
   /** Dispatch 911 Ambulance / Firetruck / Roman Cab / Little Jacob arms van near player position. */
@@ -746,10 +830,63 @@ export class CityLife {
     const killed = best.hp <= 0
     this.hitPerson(best, fromPos, 5.2, 'torso', killed)
     if (killed) {
+      best.dead = true
       best.down = Math.max(best.down, 11)
-      best.hp = best.maxHp
+      this.spawnLootDrop(best.root.position, best.police)
     }
     return { hit: true, killed, targetPos }
+  }
+
+  /** Raycast distance from camera/reticle ray to nearest standing NPC or officer for third-person aim alignment. */
+  raycastTargetDistance(origin: THREE.Vector3, direction: THREE.Vector3, maxRange: number): number {
+    let best = maxRange
+    for (const person of [...this.people, ...this.officers]) {
+      if (!person.active || person.dead || person.down > 0) continue
+      const x = person.root.position.x - origin.x
+      const y = person.root.position.y + 1.15 - origin.y
+      const z = person.root.position.z - origin.z
+      const proj = x * direction.x + y * direction.y + z * direction.z
+      if (proj < 0.5 || proj > best) continue
+      const perpSq = x * x + y * y + z * z - proj * proj
+      if (perpSq <= 0.62 * 0.62) {
+        best = Math.min(best, proj)
+      }
+    }
+    return best
+  }
+
+  /** Collect cash & ammo dropped by defeated NPCs or officers within pickup radius. */
+  collectNearestLoot(playerPos: THREE.Vector3, radius = 2.6): { cash: number; ammo: number } {
+    let cash = 0
+    let ammo = 0
+    for (let i = this.lootDrops.length - 1; i >= 0; i -= 1) {
+      const drop = this.lootDrops[i]
+      if (Math.hypot(drop.x - playerPos.x, drop.z - playerPos.z) <= radius) {
+        cash += drop.cash
+        ammo += drop.ammo
+        this.group.remove(drop.mesh)
+        this.lootDrops.splice(i, 1)
+      }
+    }
+    return { cash, ammo }
+  }
+
+  /** Emit impact burst particles at a world coordinate. */
+  emitBurst(position: THREE.Vector3, color = '#ffe08a', count = 6, smoke = false): void {
+    this.emit(position, color, count, smoke)
+  }
+
+  private spawnLootDrop(pos: THREE.Vector3, isCop: boolean): void {
+    if (this.lootDrops.length >= 18) {
+      const old = this.lootDrops.shift()
+      if (old) this.group.remove(old.mesh)
+    }
+    const dropCash = isCop ? 15 + Math.floor(this.random() * 25) : 20 + Math.floor(this.random() * 45)
+    const dropAmmo = isCop ? 8 + Math.floor(this.random() * 7) : 0
+    const mesh = new THREE.Mesh(this.lootGeo, isCop ? this.lootAmmoMat : this.lootCashMat)
+    mesh.position.set(pos.x, 0.2, pos.z)
+    this.group.add(mesh)
+    this.lootDrops.push({ mesh, x: pos.x, z: pos.z, cash: dropCash, ammo: dropAmmo, life: 45 })
   }
 
   /** Resolve player or driven-vehicle collisions against traffic cars and active police roadblocks. */
@@ -850,11 +987,11 @@ export class CityLife {
         const dx = car.root.position.x - navTarget.x
         const dz = car.root.position.z - navTarget.z
         const distSq = dx * dx + dz * dz
-        // Keep patrol cruisers that weren't already right beside the scene staged down the block so sirens roll in
-        if (distSq > 22 * 22 && distSq < 62 * 62) {
+        // Keep patrol cruisers staged down the block until dispatch latency expires
+        if (distSq < 68 * 68) {
           const dirSign = patrolIdx % 2 === 0 ? 1 : -1
           const laneX = patrolIdx % 2 === 0 ? 2.5 : -2.5
-          const spawnZ = THREE.MathUtils.clamp(navTarget.z - dirSign * (72 + patrolIdx * 16), -355, 355)
+          const spawnZ = THREE.MathUtils.clamp(navTarget.z - dirSign * (74 + patrolIdx * 16), -355, 355)
           car.root.position.set(laneX, 0.04, spawnZ)
           car.root.rotation.y = dirSign > 0 ? 0 : Math.PI
           car.speed = car.cruise
@@ -879,6 +1016,7 @@ export class CityLife {
           THREE.MathUtils.clamp(navTarget.z + Math.sin(angle) * spawnDist, -375, 375),
         )
         officer.down = 0
+        officer.dead = false
         officer.hp = officer.maxHp
         officer.armor = level >= 3 ? 45 : 15
         officer.impulse.set(0, 0, 0)
@@ -980,8 +1118,9 @@ export class CityLife {
     const impulseStrength = hitZone === 'head' ? 8.2 : hitZone === 'limb' ? 6.8 : Math.max(4.5, Math.min(11, baseDamage * 0.14))
     this.hitPerson(target, origin, impulseStrength, ragdollZone, killed)
     if (killed) {
+      target.dead = true
       target.down = Math.max(target.down, target.police ? 12 : 9)
-      target.hp = target.maxHp
+      this.spawnLootDrop(target.root.position, target.police)
     }
     if (startleRadius > 0) this.startle(end, startleRadius)
     return {
@@ -1030,8 +1169,9 @@ export class CityLife {
     const killed = best.hp <= 0
     this.hitPerson(best, origin, killed || disarm ? 7.5 : 4.2, disarm ? 'arm' : 'torso', killed)
     if (killed) {
+      best.dead = true
       best.down = Math.max(best.down, best.police ? 12 : 9)
-      best.hp = best.maxHp
+      this.spawnLootDrop(best.root.position, best.police)
     }
     return { hit: true, hitCop: best.police, killed, disarmed }
   }
@@ -1134,29 +1274,44 @@ export class CityLife {
   }
 
   /** Incoming police/SWAT/helicopter/military HP damage this step; walls block shots when colliders are set. */
-  getDamage(player: THREE.Vector3, dt: number, wanted: number): number {
+  getDamage(
+    player: THREE.Vector3,
+    dt: number,
+    wanted: number,
+    motion?: { sprinting?: boolean; crouching?: boolean; inVehicle?: boolean },
+  ): number {
     dt = safeStep(dt)
     const level = levelOf(wanted)
     if (dt === 0 || level === 0) return 0
+    // Units remain in Searching/staging state until dispatchLatency expires — zero instant damage before arrival.
+    if (this.policeResponseEta > 0) return 0
     let damage = 0
     const target = new THREE.Vector3(player.x, player.y + 1.2, player.z)
+    const evasionPenalty = (motion?.sprinting ? 0.74 : 1) * (motion?.crouching ? 0.78 : 1) * (motion?.inVehicle ? 0.75 : 1)
 
-    const stagingHold = this.policeResponseEta > 0
     for (const officer of this.officers) {
-      if (!officer.active || officer.down > 0 || officer.disarmedTimer > 0) continue
+      if (!officer.active || officer.dead || officer.down > 0 || officer.disarmedTimer > 0) continue
       officer.fire -= dt
       const dx = officer.root.position.x - player.x
       const dz = officer.root.position.z - player.z
       const distSq = dx * dx + dz * dz
-      if (stagingHold && distSq > 26 * 26) continue
-      if (officer.fire <= 0 && distSq < (19 + level * 2) ** 2 && Math.abs(player.y) < 9) {
+      const maxRange = 19 + level * 2
+      if (officer.fire <= 0 && distSq < maxRange * maxRange && Math.abs(player.y) < 9) {
         const muzzle = officer.root.position.clone().add(new THREE.Vector3(0, 1.38, 0))
         const blocked = this.worldColliders.length > 0 && !hasLineOfSight(muzzle, target, this.worldColliders)
-        officer.fire = Math.max(0.7, 1.35 - level * 0.08) + this.random() * 0.55
+        officer.fire = Math.max(0.85, 2.05 - level * 0.2) + this.random() * 0.65
         if (blocked) continue
-        this.addTrace(muzzle, target, true)
+        const dist = Math.sqrt(distSq)
+        const distMult = dist > 14 ? Math.max(0.45, 1 - (dist - 14) * 0.03) : 1
+        const hitChance = THREE.MathUtils.clamp((0.30 + level * 0.065) * distMult * evasionPenalty, 0.18, 0.75)
         this.emit(muzzle, '#ffd17a', 2, false)
-        damage += 3 + level * 0.4
+        if (this.random() <= hitChance) {
+          this.addTrace(muzzle, target, true)
+          damage += 1.65 + level * 0.42
+        } else {
+          const missTarget = target.clone().add(new THREE.Vector3((this.random() - 0.5) * 2.2, (this.random() - 0.5) * 0.9, (this.random() - 0.5) * 2.2))
+          this.addTrace(muzzle, missTarget, true)
+        }
       }
     }
 
@@ -1166,34 +1321,44 @@ export class CityLife {
       const dx = car.root.position.x - player.x
       const dz = car.root.position.z - player.z
       const distSq = dx * dx + dz * dz
-      if (stagingHold && distSq > 26 * 26) continue
       const maxRange = car.role === 'military' ? 28 : car.role === 'swat' ? 22 : 17
       if (car.fire <= 0 && distSq < maxRange * maxRange && Math.abs(player.y) < 8) {
         const muzzle = car.root.position.clone().add(new THREE.Vector3(0, car.role === 'military' ? 2.1 : 1.45, 0))
         const blocked = this.worldColliders.length > 0 && !hasLineOfSight(muzzle, target, this.worldColliders)
-        car.fire = car.role === 'military' ? 1.55 : car.role === 'swat' ? 1.85 : 2.1 + this.random()
+        car.fire = car.role === 'military' ? 1.7 : car.role === 'swat' ? 2.05 : 2.35 + this.random() * 0.9
         if (blocked) continue
-        this.addTrace(muzzle, target, true)
-        if (car.role === 'military') {
-          this.emit(muzzle, '#ff9852', 5, true)
-          damage += 7.5
+        const hitChance = THREE.MathUtils.clamp((0.34 + level * 0.055) * evasionPenalty, 0.22, 0.72)
+        if (this.random() <= hitChance) {
+          this.addTrace(muzzle, target, true)
+          if (car.role === 'military') {
+            this.emit(muzzle, '#ff9852', 5, true)
+            damage += 6.2
+          } else {
+            damage += (car.role === 'swat' ? 3.2 : 1.95) + level * 0.22
+          }
         } else {
-          damage += (car.role === 'swat' ? 3.8 : 2.5) + level * 0.25
+          const missTarget = target.clone().add(new THREE.Vector3((this.random() - 0.5) * 2.4, (this.random() - 0.5) * 1.0, (this.random() - 0.5) * 2.4))
+          this.addTrace(muzzle, missTarget, true)
         }
       }
     }
 
-    if (level >= 4 && this.helicopter.visible && !stagingHold) {
+    if (level >= 4 && this.helicopter.visible) {
       this.heliFire -= dt
       const dx = this.helicopter.position.x - player.x
       const dz = this.helicopter.position.z - player.z
       if (this.heliFire <= 0 && dx * dx + dz * dz < 32 * 32) {
         const muzzle = this.helicopter.position.clone().add(new THREE.Vector3(0, -0.5, 0))
         const blocked = this.worldColliders.length > 0 && !hasLineOfSight(muzzle, target, this.worldColliders)
-        this.heliFire = level >= 5 ? 1.8 : 2.3
+        this.heliFire = level >= 5 ? 2.0 : 2.5
         if (!blocked) {
-          this.addTrace(muzzle, target, true)
-          damage += 4 + (level - 4) * 0.9
+          if (this.random() <= THREE.MathUtils.clamp(0.45 * evasionPenalty, 0.22, 0.55)) {
+            this.addTrace(muzzle, target, true)
+            damage += 3.2 + (level - 4) * 0.75
+          } else {
+            const missTarget = target.clone().add(new THREE.Vector3((this.random() - 0.5) * 2.6, -0.3, (this.random() - 0.5) * 2.6))
+            this.addTrace(muzzle, missTarget, true)
+          }
         }
       }
     }
@@ -1358,6 +1523,7 @@ export class CityLife {
       lostLosTimer: 0,
       ragdoll: createRagdollRig(),
       disarmedTimer: 0,
+      dead: false,
     }
   }
 
@@ -1416,6 +1582,41 @@ export class CityLife {
     pos.addScaledVector(person.impulse, dt)
     person.impulse.multiplyScalar(Math.exp(-4.5 * dt))
 
+    // Dead NPCs stay down cleanly and only recycle far offscreen once their down timer expires.
+    if (person.dead) {
+      if (person.witnessMarker) person.witnessMarker.visible = false
+      if (person.witnessPhone) person.witnessPhone.visible = false
+      if (person.down <= 0) {
+        person.dead = false
+        person.hp = person.maxHp
+        person.armor = person.police ? 15 : 0
+        person.ragdoll.state = 'upright'
+        person.root.rotation.set(0, 0, 0)
+        person.model.rotation.set(0, 0, 0)
+        person.model.position.set(0, 0, 0)
+        const dirSign = person.direction >= 0 ? 1 : -1
+        const offZ = THREE.MathUtils.clamp(realPlayer.z - dirSign * (84 + (person.phase % 22)), -365, 365)
+        const sidewalk = person.streetX === 0 ? 12.2 : 9.0
+        pos.set(person.streetX + person.side * sidewalk, person.streetX === 0 ? 0.14 : 0.04, offZ)
+      } else {
+        stepRagdoll(
+          person.ragdoll,
+          {
+            root: person.root,
+            model: person.model,
+            leftArm: person.leftArm,
+            rightArm: person.rightArm,
+            leftLeg: person.leftLeg,
+            rightLeg: person.rightLeg,
+          },
+          dt,
+          person.streetX === 0 ? 0.14 : 0.04,
+          false,
+        )
+        return
+      }
+    }
+
     // Sync witness state from WitnessManager for upright civilians
     if (!person.police) {
       const actor = this.witnessManager.getActor(person.id)
@@ -1469,10 +1670,11 @@ export class CityLife {
           dx = navTarget.x - pos.x
           dz = navTarget.z - pos.z
           const distance = Math.hypot(dx, dz)
-          if (distance > 6) {
+          const stopDist = this.policeResponseEta > 0 ? 32 : 6
+          if (distance > stopDist) {
             dx /= distance
             dz /= distance
-            speed = 2.45 + wanted * 0.2
+            speed = this.policeResponseEta > 0 ? 2.1 : 2.45 + wanted * 0.2
           } else {
             dx = 0
             dz = 0
@@ -1771,13 +1973,13 @@ export class CityLife {
       const dx = goalX - pos.x
       const dz = goalZ - pos.z
       const distance = Math.hypot(dx, dz)
-      const stopDist = searchingLkp ? 2.5 : car.role === 'military' ? 11 : 7
+      const stopDist = this.policeResponseEta > 0 ? 32 : searchingLkp ? 2.5 : car.role === 'military' ? 11 : 7
       if (distance > stopDist) {
         moveX = dx / distance
         moveZ = dz / distance
         let maxChase = car.role === 'military' ? 10.2 : car.role === 'swat' ? 11.0 : 9.6 + Math.min(2.4, level * 0.42)
         if (this.policeResponseEta > 0) {
-          maxChase = Math.min(maxChase, 7.2)
+          maxChase = Math.min(maxChase, 6.2)
         } else if (searchingLkp) {
           maxChase = Math.min(maxChase, 6.8)
         }
@@ -2018,6 +2220,16 @@ export class CityLife {
     for (const trace of this.traces) {
       trace.life -= dt
       if (trace.life <= 0) trace.mesh.visible = false
+    }
+    for (let i = this.lootDrops.length - 1; i >= 0; i -= 1) {
+      const drop = this.lootDrops[i]
+      drop.life -= dt
+      drop.mesh.rotation.y += dt * 2.4
+      drop.mesh.position.y = 0.2 + Math.sin(this.time * 4 + i) * 0.05
+      if (drop.life <= 0) {
+        this.group.remove(drop.mesh)
+        this.lootDrops.splice(i, 1)
+      }
     }
   }
 }

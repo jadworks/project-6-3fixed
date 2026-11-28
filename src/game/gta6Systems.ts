@@ -126,6 +126,119 @@ export function isLongGunWeapon(category: string): boolean {
   return category === 'smg' || category === 'shotgun' || category === 'rifle' || category === 'precision' || category === 'heavy'
 }
 
+export type FocusConfig = {
+  maxFocus: number
+  minToActivate: number
+  drainPerSec: number
+  regenPerSec: number
+  cooldownDuration: number
+  activeTimeScale: number
+  wheelTimeScale: number
+}
+
+export const DEFAULT_FOCUS_CONFIG: FocusConfig = {
+  maxFocus: 100,
+  minToActivate: 8,
+  drainPerSec: 21,
+  regenPerSec: 10,
+  cooldownDuration: 1.6,
+  activeTimeScale: 0.48,
+  wheelTimeScale: 0.25,
+}
+
+export type FocusState = {
+  focus: number
+  maxFocus: number
+  active: boolean
+  cooldownTimer: number
+  timeScale: number
+}
+
+export function createFocusState(initialFocus = DEFAULT_FOCUS_CONFIG.maxFocus): FocusState {
+  const clamped = Math.max(0, Math.min(DEFAULT_FOCUS_CONFIG.maxFocus, initialFocus))
+  return {
+    focus: clamped,
+    maxFocus: DEFAULT_FOCUS_CONFIG.maxFocus,
+    active: false,
+    cooldownTimer: 0,
+    timeScale: 1,
+  }
+}
+
+export function toggleFocus(state: FocusState, force?: boolean, cfg = DEFAULT_FOCUS_CONFIG): boolean {
+  const want = force === undefined ? !state.active : force
+  if (!want) {
+    state.active = false
+    state.timeScale = 1
+    return false
+  }
+  if (state.cooldownTimer > 0 || state.focus < cfg.minToActivate) {
+    state.active = false
+    return false
+  }
+  state.active = true
+  state.timeScale = cfg.activeTimeScale
+  return true
+}
+
+export function stepFocus(
+  state: FocusState,
+  realDt: number,
+  opts: { paused?: boolean; wheelOpen?: boolean; contextualAimSlow?: boolean } = {},
+  cfg = DEFAULT_FOCUS_CONFIG,
+): { timeScale: number; depletedNow: boolean } {
+  const dt = Math.max(0, realDt)
+  if (opts.paused) {
+    state.timeScale = 1
+    return { timeScale: 1, depletedNow: false }
+  }
+  if (opts.wheelOpen) {
+    state.timeScale = cfg.wheelTimeScale
+    return { timeScale: cfg.wheelTimeScale, depletedNow: false }
+  }
+
+  let depletedNow = false
+  if (state.active) {
+    state.focus = Math.max(0, state.focus - dt * cfg.drainPerSec)
+    if (state.focus <= 0) {
+      state.focus = 0
+      state.active = false
+      state.cooldownTimer = cfg.cooldownDuration
+      depletedNow = true
+    }
+  } else {
+    let regenDt = dt
+    if (state.cooldownTimer > 0) {
+      const used = Math.min(state.cooldownTimer, dt)
+      state.cooldownTimer = Math.max(0, state.cooldownTimer - dt)
+      regenDt = dt - used
+    }
+    if (state.cooldownTimer <= 0 && regenDt > 0) {
+      state.focus = Math.min(state.maxFocus, state.focus + regenDt * cfg.regenPerSec)
+    }
+  }
+
+  const timeScale = state.active
+    ? cfg.activeTimeScale
+    : opts.contextualAimSlow && state.focus > cfg.minToActivate
+      ? 0.72
+      : 1
+  state.timeScale = timeScale
+  return { timeScale, depletedNow }
+}
+
+export function grantFocusBonus(state: FocusState, amount: number): number {
+  state.focus = Math.max(0, Math.min(state.maxFocus, state.focus + amount))
+  return state.focus
+}
+
+export function resetFocus(state: FocusState): void {
+  state.focus = state.maxFocus
+  state.active = false
+  state.cooldownTimer = 0
+  state.timeScale = 1
+}
+
 /**
  * Dual Protagonist & Partner Wingman AI Rig + Tactical Focus Gauge + Hot Crime Zones.
  */

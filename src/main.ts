@@ -5,6 +5,7 @@ import { Renderer, suggestQuality } from './engine/renderer'
 import { ViceAudio } from './engine/viceAudio'
 import { ViceGame } from './game/viceGame'
 import { LoadingScreen } from './components/LoadingScreen'
+import { testConnection } from './firebase/client'
 
 function nextFrame(): Promise<void> {
   return new Promise(resolve => requestAnimationFrame(() => resolve()))
@@ -69,6 +70,7 @@ async function boot(): Promise<void> {
 
   game.enterDirectlyIntoGame()
   loop.start()
+  void testConnection()
   ;(window as unknown as { __game: unknown }).__game = { game, input }
 
   if (loader) {

@@ -12,6 +12,7 @@ export type TouchHudContext = {
   masked: boolean
   inCover: boolean
   aiming: boolean
+  focusActive?: boolean
   wheelOpen: boolean
   phoneOpen: boolean
 }
@@ -24,8 +25,12 @@ export type TouchControlsCallbacks = {
   onToggleCover: () => void
   onToggleMask: () => void
   onToggleStats: () => void
+  onToggleFocus: () => void
+  onOpenMap: () => void
   onRecruit: () => void
   onSkipTaxi: () => void
+  onHorn?: () => void
+  onHeadlights?: () => void
 }
 
 /**
@@ -49,6 +54,7 @@ export class TouchControls {
   private aimBtn: HTMLButtonElement
   private coverBtn: HTMLButtonElement
   private maskBtn: HTMLButtonElement
+  private focusBtn: HTMLButtonElement
 
   private stickPointerId: number | null = null
   private stickOrigin = { x: 0, y: 0 }
@@ -83,6 +89,7 @@ export class TouchControls {
     this.aimBtn = this.element.querySelector<HTMLButtonElement>('[data-touch-action="aim"]')!
     this.coverBtn = this.element.querySelector<HTMLButtonElement>('[data-touch-trigger="cover"]')!
     this.maskBtn = this.element.querySelector<HTMLButtonElement>('[data-touch-trigger="mask"]')!
+    this.focusBtn = this.element.querySelector<HTMLButtonElement>('[data-touch-trigger="focus"]')!
 
     this.bindStickEvents()
     this.bindLookEvents()
@@ -114,9 +121,7 @@ export class TouchControls {
     this.stickVec.x = 0
     this.stickVec.y = 0
     this.pedalThrottle = 0
-    this.input.setTouchMove(0, 0)
-    const actions: Action[] = ['shoot', 'aim', 'jump', 'crouch', 'sprint', 'reload', 'vehicle', 'interact']
-    for (const a of actions) this.input.setTouchButton(a, false)
+    this.input.clearTouch()
     this.stickRing.classList.remove('is-active')
     this.stickKnob.style.transform = 'translate(-50%, -50%)'
     this.element.querySelectorAll('.is-down').forEach(el => el.classList.remove('is-down'))
@@ -139,6 +144,7 @@ export class TouchControls {
     this.aimBtn.classList.toggle('is-toggled', ctx.aiming)
     this.coverBtn.classList.toggle('is-toggled', ctx.inCover)
     this.maskBtn.classList.toggle('is-toggled', ctx.masked)
+    this.focusBtn.classList.toggle('is-toggled', Boolean(ctx.focusActive))
 
     if (!ctx.inVehicle && !ctx.inTaxi) {
       const hasPrompt = Boolean(ctx.interactLabel)
@@ -313,8 +319,12 @@ export class TouchControls {
           case 'cover': this.callbacks.onToggleCover(); break
           case 'mask': this.callbacks.onToggleMask(); break
           case 'stats': this.callbacks.onToggleStats(); break
+          case 'focus': this.callbacks.onToggleFocus(); break
+          case 'map': this.callbacks.onOpenMap(); break
           case 'recruit': this.callbacks.onRecruit(); break
           case 'skip-taxi': this.callbacks.onSkipTaxi(); break
+          case 'horn': this.callbacks.onHorn?.(); break
+          case 'headlights': this.callbacks.onHeadlights?.(); break
         }
       })
       const unpress = () => btn.classList.remove('is-down')
@@ -339,6 +349,8 @@ export class TouchControls {
       </div>
 
       <div class="vbn-touch-quick" data-touch-quick>
+        <button type="button" class="vbn-tbtn is-util" data-touch-trigger="focus" aria-label="Toggle Focus slow-motion">FOCUS</button>
+        <button type="button" class="vbn-tbtn is-util" data-touch-trigger="map" aria-label="Open City Map">MAP</button>
         <button type="button" class="vbn-tbtn is-util" data-touch-trigger="wheel">WHEEL</button>
         <button type="button" class="vbn-tbtn is-util" data-touch-trigger="mask">MASK</button>
         <button type="button" class="vbn-tbtn is-util" data-touch-trigger="stats">STATS</button>
@@ -363,10 +375,13 @@ export class TouchControls {
 
       <div class="vbn-touch-vehicle" data-touch-vehicle hidden>
         <div class="vbn-touch-ctx-row">
+          <button type="button" class="vbn-tbtn is-util" data-touch-trigger="headlights">LIGHTS</button>
+          <button type="button" class="vbn-tbtn is-util" data-touch-trigger="horn">HORN</button>
           <button type="button" class="vbn-tbtn is-ctx" data-touch-trigger="interact" hidden>SPRAY</button>
           <button type="button" class="vbn-tbtn is-ctx is-car" data-touch-trigger="vehicle">EXIT</button>
         </div>
         <div class="vbn-touch-pedals">
+          <button type="button" class="vbn-tbtn is-sec" data-touch-action="sprint">NITRO</button>
           <button type="button" class="vbn-tbtn is-sec" data-touch-action="jump">DRIFT</button>
           <button type="button" class="vbn-tbtn is-brake" data-touch-pedal="brake">BRAKE</button>
           <button type="button" class="vbn-tbtn is-gas" data-touch-pedal="gas">GAS</button>

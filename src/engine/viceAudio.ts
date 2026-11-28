@@ -5,6 +5,7 @@ export type AudioTelemetryOpts = {
   cranking?: boolean
   turbo?: boolean
   rpmRatio?: number
+  playerSiren?: boolean
 }
 
 export class ViceAudio {
@@ -92,11 +93,12 @@ export class ViceAudio {
     const doppler = 1 + approach * 0.0085
     const dist = opts.pursuerDist ?? 40
     const distAtten = Number.isFinite(dist) ? Math.max(0.22, Math.min(1.0, 1.15 - dist / 120)) : 0.25
+    const sirenActive = wanted > 0 || (inVehicle && Boolean(opts.playerSiren))
     const wail = (Math.floor(t * (inSight ? 2.4 : 1.4)) % 2 === 0 ? 640 : 815) * doppler
     const yelp = (620 + 210 * (.5 + .5 * Math.sin(t * (inSight ? 5.6 + wanted * 0.35 : 2.8)))) * doppler
-    this.siren.frequency.setTargetAtTime(wanted >= 3 && inSight ? yelp : wail, t, .035)
-    const sirenVol = playing && wanted > 0
-      ? (inSight ? Math.min(0.085, (.042 + wanted * 0.005) * distAtten) : .022 * distAtten)
+    this.siren.frequency.setTargetAtTime((wanted >= 3 || opts.playerSiren) && inSight ? yelp : wail, t, .035)
+    const sirenVol = playing && sirenActive
+      ? (wanted > 0 ? (inSight ? Math.min(0.085, (.042 + wanted * 0.005) * distAtten) : .022 * distAtten) : 0.052)
       : 0
     this.sirenGain.gain.setTargetAtTime(sirenVol, t, .1)
 
@@ -129,6 +131,44 @@ export class ViceAudio {
     src.buffer = buf; hp.type = 'bandpass'; hp.frequency.setValueAtTime(3400, t); hp.frequency.exponentialRampToValueAtTime(1400, t + dur); hp.Q.value = 3.2
     g.gain.setValueAtTime(0.14, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur)
     src.connect(hp).connect(g).connect(this.master); src.start(t)
+  }
+
+  carHorn(police = false): void {
+    if (this.muted || !this.context || !this.master) return
+    const c = this.context, t = c.currentTime
+    if (police) {
+      const osc = c.createOscillator(), g = c.createGain()
+      osc.type = 'sawtooth'
+      osc.frequency.setValueAtTime(420, t)
+      osc.frequency.exponentialRampToValueAtTime(620, t + 0.14)
+      g.gain.setValueAtTime(0.12, t)
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.18)
+      osc.connect(g).connect(this.master)
+      osc.start(t); osc.stop(t + 0.19)
+      return
+    }
+    for (const freq of [349.23, 440]) {
+      const osc = c.createOscillator(), filter = c.createBiquadFilter(), g = c.createGain()
+      osc.type = 'sawtooth'
+      osc.frequency.setValueAtTime(freq, t)
+      filter.type = 'lowpass'
+      filter.frequency.setValueAtTime(1400, t)
+      g.gain.setValueAtTime(0.09, t)
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.22)
+      osc.connect(filter).connect(g).connect(this.master)
+      osc.start(t); osc.stop(t + 0.23)
+    }
+  }
+
+  nitroBoost(): void {
+    if (this.muted || !this.context || !this.master) return
+    const c = this.context, t = c.currentTime, dur = 0.22
+    const n = Math.floor(c.sampleRate * dur), buf = c.createBuffer(1, n, c.sampleRate), ch = buf.getChannelData(0)
+    for (let i = 0; i < n; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / n)
+    const src = c.createBufferSource(), bp = c.createBiquadFilter(), g = c.createGain()
+    src.buffer = buf; bp.type = 'bandpass'; bp.frequency.setValueAtTime(520, t); bp.frequency.exponentialRampToValueAtTime(2200, t + dur); bp.Q.value = 1.6
+    g.gain.setValueAtTime(0.18, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur)
+    src.connect(bp).connect(g).connect(this.master); src.start(t)
   }
 
   suspensionCreak(intensity = 0.6): void {

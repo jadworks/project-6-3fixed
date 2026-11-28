@@ -132,4 +132,21 @@ describe('input lifecycle', () => {
     expect(input.move).toEqual({ x: 0.4, y: 0.2 }); expect(input.consume('jump')).toBe(true)
     input.update(); expect(input.consume('jump')).toBe(false); expect(input.held('jump')).toBe(true)
   })
+
+  it('triggers focus via CapsLock or KeyU and suppresses game actions when typing inside editable inputs', () => {
+    key('keydown', 'KeyU'); key('keyup', 'KeyU'); input.update()
+    expect(input.consume('focus')).toBe(true)
+
+    key('keydown', 'CapsLock'); key('keyup', 'CapsLock'); input.update()
+    expect(input.consume('focus')).toBe(true)
+
+    // Typing inside an <input> / textarea / contentEditable must not activate M, U, or movement
+    key('keydown', 'KeyM', true)
+    key('keydown', 'KeyW', true)
+    emit('keydown', { code: 'KeyU', repeat: false, target: { isContentEditable: true }, preventDefault: vi.fn() })
+    input.update()
+    expect(input.consume('map')).toBe(false)
+    expect(input.consume('focus')).toBe(false)
+    expect(input.move.y).toBe(0)
+  })
 })

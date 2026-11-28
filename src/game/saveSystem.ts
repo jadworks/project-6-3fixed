@@ -16,6 +16,7 @@ export type CitySave = {
   bankBalance?: number
   uncleanedLoot?: number
   health: number
+  focus?: number
   completed: string[]
   upgrade: number
   muted: boolean
@@ -44,6 +45,7 @@ const defaults = (): CitySave => ({
   bankBalance: 2500,
   uncleanedLoot: 0,
   health: 100,
+  focus: 100,
   completed: [],
   upgrade: 0,
   muted: false,
@@ -176,6 +178,7 @@ export function loadCitySave(): CitySave {
       bankBalance: Number.isFinite(value.bankBalance) ? Math.max(0, Math.floor(value.bankBalance!)) : 2500,
       uncleanedLoot: Number.isFinite(value.uncleanedLoot) ? Math.max(0, Math.floor(value.uncleanedLoot!)) : 0,
       health: Number.isFinite(value.health) ? Math.min(100, Math.max(0, value.health!)) : 100,
+      focus: Number.isFinite(value.focus) ? Math.min(100, Math.max(0, value.focus!)) : 100,
       completed: Array.isArray(value.completed) ? value.completed.filter((v): v is string => typeof v === 'string').slice(0, 100) : [],
       upgrade,
       muted: value.muted === true,

@@ -2,6 +2,7 @@ import type { HeatHudState } from '../game/heatSystem'
 import type { ApbHudIntel } from '../game/policeKnowledge'
 
 const STAR_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 2.4 14.95 8.5 21.7 9.45 16.8 14.2 18 20.9 12 17.7 6 20.9 7.2 14.2 2.3 9.45 9.05 8.5 12 2.4"/></svg>'
+const STEALTH_EYE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.8"/><path d="m4 4 16 16"/></svg>'
 
 export type WantedStateSnapshot = {
   crimeLevel: number
@@ -14,10 +15,8 @@ export type WantedStateListener = (snapshot: WantedStateSnapshot) => void
 /**
  * Top-right GTA-style WantedHUD component:
  * - Positioned in the top-right corner with 5-star indicator (expanding to 6-star Military Lockdown).
- * - Animates state transitions: pulsing bright stars during active pursuit, flashing/fading outline
- *   stars during cooldown/evasion, amber witness alert accent, and radial SVG heat/dispatch ring.
- * - Includes a reactive state listener (`subscribe` / `setCrimeLevel` / `bindState`) and the
- *   GTA 6 "APB KNOWN INTEL" badge cluster + expandable 1-line police dispatch ticker.
+ * - Progressive dynamic colors per wanted tier (1★ white -> 2★ gold -> 3★ orange -> 4★ red -> 5★/6★ red/blue strobe).
+ * - Evasion blinks stars smoothly and shows a sleek crossed-eye SVG stealth badge when unrecognized.
  */
 export class WantedHUD {
   readonly element: HTMLElement
@@ -26,11 +25,14 @@ export class WantedHUD {
   private readonly heatWrap: HTMLElement | null
   private readonly heatStatus: HTMLElement | null
   private readonly dispatchEtaEl: HTMLElement | null
+  private readonly dispatchProgressWrap: HTMLElement | null
+  private readonly dispatchProgressLabel: HTMLElement | null
+  private readonly dispatchProgressTimer: HTMLElement | null
+  private readonly dispatchProgressFill: HTMLElement | null
   private readonly heatFill: HTMLElement | null
   private readonly heatRing: SVGCircleElement | null
   private readonly apbWrap: HTMLElement | null
-  private readonly apbFace: HTMLElement | null
-  private readonly apbOutfit: HTMLElement | null
+  private readonly stealthBadge: HTMLElement | null
   private readonly apbWeapon: HTMLElement | null
   private readonly apbVehicle: HTMLElement | null
   private readonly apbTicker: HTMLElement | null
@@ -53,11 +55,14 @@ export class WantedHUD {
     this.heatWrap = this.element.querySelector<HTMLElement>('[data-heat-wrap]')
     this.heatStatus = this.element.querySelector<HTMLElement>('[data-value="heat-status"]')
     this.dispatchEtaEl = this.element.querySelector<HTMLElement>('[data-dispatch-eta]')
+    this.dispatchProgressWrap = this.element.querySelector<HTMLElement>('[data-dispatch-progress-wrap]')
+    this.dispatchProgressLabel = this.element.querySelector<HTMLElement>('[data-dispatch-label]')
+    this.dispatchProgressTimer = this.element.querySelector<HTMLElement>('[data-dispatch-timer]')
+    this.dispatchProgressFill = this.element.querySelector<HTMLElement>('[data-dispatch-progress-fill]')
     this.heatFill = this.element.querySelector<HTMLElement>('[data-heat-fill]')
     this.heatRing = this.element.querySelector<SVGCircleElement>('[data-heat-ring]')
     this.apbWrap = this.element.querySelector<HTMLElement>('[data-apb-wrap]')
-    this.apbFace = this.element.querySelector<HTMLElement>('[data-apb-face]')
-    this.apbOutfit = this.element.querySelector<HTMLElement>('[data-apb-outfit]')
+    this.stealthBadge = this.element.querySelector<HTMLElement>('[data-apb-stealth-badge]')
     this.apbWeapon = this.element.querySelector<HTMLElement>('[data-apb-weapon]')
     this.apbVehicle = this.element.querySelector<HTMLElement>('[data-apb-vehicle]')
     this.apbTicker = this.element.querySelector<HTMLElement>('[data-apb-ticker]')
@@ -84,12 +89,18 @@ export class WantedHUD {
           <circle class="vbn-heat-ring-fg" data-heat-ring cx="18" cy="18" r="14"/>
         </svg>
       </div>
+      <div class="vbn-dispatch-progress" data-dispatch-progress-wrap hidden>
+        <div class="vbn-dispatch-progress-head">
+          <span class="vbn-dispatch-progress-label" data-dispatch-label>Police Dispatch</span>
+          <span class="vbn-dispatch-progress-timer" data-dispatch-timer>0.0S</span>
+        </div>
+        <span class="vbn-dispatch-progress-track"><i data-dispatch-progress-fill></i></span>
+      </div>
       <div class="vbn-apb-wrap" data-apb-wrap hidden>
         <div class="vbn-apb-badges">
-          <span class="vbn-apb-tag" data-apb-face>MASKED / UNKNOWN FACE</span>
-          <span class="vbn-apb-tag" data-apb-outfit hidden>OUTFIT CLEARED</span>
+          <span class="vbn-apb-stealth-badge" data-apb-stealth-badge title="Unrecognized / stealth evasion" hidden>${STEALTH_EYE_SVG}<span>HIDDEN</span></span>
           <span class="vbn-apb-tag is-red" data-apb-weapon hidden>ARMED</span>
-          <span class="vbn-apb-tag" data-apb-vehicle hidden>CLEAN VEHICLE</span>
+          <span class="vbn-apb-tag is-amber" data-apb-vehicle hidden>APB</span>
         </div>
         <div class="vbn-apb-ticker" data-apb-ticker hidden>APB: SCANNING…</div>
         <div class="vbn-hotzone-pill" data-hot-zone hidden>HOT CRIME ZONE</div>
@@ -204,44 +215,61 @@ export class WantedHUD {
       }
     }
 
+    if (this.dispatchProgressWrap) {
+      const eta = heat?.dispatchEta ?? 0
+      const latency = Math.max(0.1, heat?.dispatchLatency ?? eta)
+      const isDispatching = Boolean(heat && heat.wanted > 0 && eta > 0.01)
+      const isWitnessAlert = Boolean(heat && heat.phase === 'witness')
+      const showDispatchBar = isDispatching || isWitnessAlert
+      this.dispatchProgressWrap.hidden = !showDispatchBar
+      if (showDispatchBar && heat) {
+        const remainingRatio = isWitnessAlert
+          ? Math.max(0, Math.min(1, 1 - heat.witnessProgress))
+          : Math.max(0, Math.min(1, eta / latency))
+        if (this.dispatchProgressLabel) {
+          this.dispatchProgressLabel.textContent = isWitnessAlert ? '911 Alert · Police Dispatch' : 'Police Dispatch'
+        }
+        if (this.dispatchProgressTimer) {
+          this.dispatchProgressTimer.textContent = isWitnessAlert
+            ? `${Math.round(heat.witnessProgress * 100)}%`
+            : `${eta.toFixed(1)}S`
+        }
+        if (this.dispatchProgressFill) {
+          this.dispatchProgressFill.style.width = `${Math.round(remainingRatio * 100)}%`
+        }
+      }
+    }
+
     if (this.apbWrap) {
-      const showApb = Boolean(
-        hotZoneLabel || (apb && (wanted > 0 || apb.faceIdentified || apb.outfitLogged || apb.outfitCleared || apb.vehicleApb || apb.cleanVehicle || apb.masked || this.tickerExpanded)),
+      const stealthActive = Boolean(
+        wanted > 0 && isEvading && apb && (apb.outfitCleared || apb.cleanVehicle || apb.masked || !apb.faceIdentified),
       )
+      const showWeapon = Boolean(wanted > 0 && apb?.armedClass)
+      const showPlate = Boolean(wanted > 0 && apb?.vehicleApb)
+      const showTicker = Boolean(this.tickerExpanded && apb && wanted > 0)
+      const showApb = Boolean(hotZoneLabel || stealthActive || showWeapon || showPlate || showTicker)
+
       this.apbWrap.hidden = !showApb
       if (this.hotZoneEl) {
         this.hotZoneEl.hidden = !hotZoneLabel
         if (hotZoneLabel) this.hotZoneEl.textContent = `HOT ZONE: ${hotZoneLabel.toUpperCase()}`
       }
-      if (apb && showApb) {
-        if (this.apbFace) {
-          this.apbFace.textContent = apb.faceIdentified ? 'FACE ID\'D' : apb.masked ? 'MASKED / UNKNOWN' : 'FACE UNKNOWN'
-          this.apbFace.className = `vbn-apb-tag ${apb.faceIdentified ? 'is-red' : 'is-clear'}`
+      if (this.stealthBadge) {
+        this.stealthBadge.hidden = !stealthActive
+      }
+      if (this.apbWeapon) {
+        this.apbWeapon.hidden = !showWeapon
+        if (showWeapon && apb?.armedClass) this.apbWeapon.textContent = apb.armedClass.toUpperCase()
+      }
+      if (this.apbVehicle) {
+        this.apbVehicle.hidden = !showPlate
+        if (showPlate && apb) {
+          this.apbVehicle.textContent = `APB ${apb.plateNumber ?? ''}`.trim()
         }
-        if (this.apbOutfit) {
-          const showOutfit = apb.outfitLogged || apb.outfitCleared
-          this.apbOutfit.hidden = !showOutfit
-          if (showOutfit) {
-            this.apbOutfit.textContent = apb.outfitLogged ? 'OUTFIT LOGGED' : 'OUTFIT CLEARED'
-            this.apbOutfit.className = `vbn-apb-tag ${apb.outfitLogged ? 'is-amber' : 'is-clear'}`
-          }
-        }
-        if (this.apbWeapon) {
-          this.apbWeapon.hidden = !apb.armedClass
-          if (apb.armedClass) this.apbWeapon.textContent = `ARMED: ${apb.armedClass}`
-        }
-        if (this.apbVehicle) {
-          const showVeh = apb.vehicleApb || apb.cleanVehicle
-          this.apbVehicle.hidden = !showVeh
-          if (showVeh) {
-            this.apbVehicle.textContent = apb.vehicleApb ? `PLATE APB: ${apb.plateNumber ?? ''}` : 'CLEAN VEHICLE'
-            this.apbVehicle.className = `vbn-apb-tag ${apb.vehicleApb ? 'is-amber' : 'is-clear'}`
-          }
-        }
-        if (this.apbTicker) {
-          this.apbTicker.hidden = !this.tickerExpanded && !inPursuit
-          this.apbTicker.textContent = apb.tickerLine
-        }
+      }
+      if (this.apbTicker) {
+        this.apbTicker.hidden = !showTicker
+        if (showTicker && apb) this.apbTicker.textContent = apb.tickerLine
       }
     }
   }

@@ -205,7 +205,7 @@ service cloud.firestore {
     // Public arcade contract leaderboard (one document per verified player UID)
     match /leaderboard/{entryId} {
       allow get: if isValidId(entryId);
-      allow list: if resource.data.contractsCompleted is int && resource.data.contractsCompleted >= 1;
+      allow list: if resource.data.contractsCompleted >= 1;
       allow create: if isVerifiedUser()
         && isOwner(entryId)
         && isValidId(entryId)

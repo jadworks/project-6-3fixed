@@ -12,11 +12,17 @@ import {
   HotZoneTracker,
   LOADOUT_LIMITS,
   bondBonusMultipliers,
+  createFocusState,
   getConductTier,
+  grantFocusBonus,
   isHandgunWeapon,
   isLongGunWeapon,
+  resetFocus,
   resolveNpcDialogue,
+  stepFocus,
+  toggleFocus,
 } from '../src/game/gta6Systems'
+import { generateStoreFloorPlan } from '../src/game/storeShopping'
 import { ViceWorld, type ViceWeather } from '../src/game/viceWorld'
 
 describe('GTA 6 Open-World Mechanics & 20 Enterable Stores', () => {
@@ -144,5 +150,84 @@ describe('GTA 6 Open-World Mechanics & 20 Enterable Stores', () => {
     }
     expect(world.surfaceAt(150, 0)).toBe('water')
     expect(world.surfaceAt(0, 0)).toBe('asphalt')
+  })
+
+  it('runs the Tactical Focus state machine with drain, exhaustion cooldown, regen, bonuses, and contextual slow-mo', () => {
+    const focus = createFocusState(100)
+    expect(focus.active).toBe(false)
+    expect(focus.timeScale).toBe(1)
+
+    // Contextual aim slow-mo activates without draining active Focus bar
+    const aimStep = stepFocus(focus, 0.25, { contextualAimSlow: true })
+    expect(aimStep.timeScale).toBeCloseTo(0.72, 2)
+    expect(focus.focus).toBe(100)
+
+    // Weapon wheel overrides timescale
+    const wheelStep = stepFocus(focus, 0.25, { wheelOpen: true })
+    expect(wheelStep.timeScale).toBeCloseTo(0.25, 2)
+
+    // Paused resets timescale cleanly
+    const pausedStep = stepFocus(focus, 0.5, { paused: true })
+    expect(pausedStep.timeScale).toBe(1)
+
+    // Activate Focus -> slows to 0.48 and drains at 21/s
+    expect(toggleFocus(focus)).toBe(true)
+    expect(focus.active).toBe(true)
+    const activeStep = stepFocus(focus, 2.0)
+    expect(activeStep.timeScale).toBeCloseTo(0.48, 2)
+    expect(activeStep.depletedNow).toBe(false)
+    expect(focus.focus).toBeCloseTo(58, 2)
+
+    // Drain to exhaustion -> enters 1.6s cooldown & blocks immediate re-activation
+    const exhaustStep = stepFocus(focus, 3.0)
+    expect(exhaustStep.depletedNow).toBe(true)
+    expect(focus.focus).toBe(0)
+    expect(focus.active).toBe(false)
+    expect(focus.cooldownTimer).toBeCloseTo(1.6, 2)
+    expect(toggleFocus(focus)).toBe(false)
+
+    // Cooldown ticks down before regen resumes
+    stepFocus(focus, 1.0)
+    expect(focus.cooldownTimer).toBeCloseTo(0.6, 2)
+    expect(focus.focus).toBe(0)
+    stepFocus(focus, 1.6)
+    expect(focus.cooldownTimer).toBe(0)
+    expect(focus.focus).toBeCloseTo(10, 2)
+
+    // Bonuses & respawn reset clamp properly
+    grantFocusBonus(focus, 250)
+    expect(focus.focus).toBe(100)
+    toggleFocus(focus, true)
+    resetFocus(focus)
+    expect(focus.active).toBe(false)
+    expect(focus.focus).toBe(100)
+    expect(focus.timeScale).toBe(1)
+  })
+
+  it('generates modular store floor plans separating checkout, walkable aisles, shelves, display cases, and threshold', () => {
+    const storeWithCases = STORES_CATALOG.find(s => s.hasDisplayCases) ?? STORES_CATALOG[0]
+    const storePlain = STORES_CATALOG.find(s => !s.hasDisplayCases) ?? STORES_CATALOG[0]
+
+    const planA = generateStoreFloorPlan(storeWithCases)
+    expect(planA.aisles.map(a => a.id)).toEqual(['left', 'center', 'right'])
+    expect(planA.checkoutZone.counterPos.lz).toBeLessThan(0)
+    expect(planA.threshold.lz).toBe(planA.dimensions.frontZ)
+    expect(planA.shelves.length).toBeGreaterThan(0)
+    expect(planA.displayCases.length).toBeGreaterThan(0)
+
+    // Checkout counter stays separated from doorway threshold and back-room safe
+    const checkoutToThreshold = Math.hypot(
+      planA.checkoutZone.counterPos.lx - planA.threshold.lx,
+      planA.checkoutZone.counterPos.lz - planA.threshold.lz,
+    )
+    expect(checkoutToThreshold).toBeGreaterThan(6)
+    const checkoutToSafe = Math.hypot(
+      planA.checkoutZone.counterPos.lx - planA.safeZone.pos.lx,
+      planA.checkoutZone.counterPos.lz - planA.safeZone.pos.lz,
+    )
+    expect(checkoutToSafe).toBeGreaterThan(5)
+
+    const planB = generateStoreFloorPlan({ items: storePlain.items, hasDisplayCases: false })
+    expect(planB.displayCases).toHaveLength(0)
   })
 })

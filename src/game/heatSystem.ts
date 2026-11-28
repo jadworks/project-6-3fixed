@@ -26,8 +26,8 @@ export type HeatHudState = {
   witnessProgress: number  // 0..1 (progress of witness reporting crime)
   reinforcementProgress: number // 0..1 (buildup toward next police reinforcement wave)
   statusText: string
-  dispatchEta?: number
-  dispatchLatency?: number
+  dispatchEta: number
+  dispatchLatency: number
   lkp: { x: number; z: number } | null
   searchRadius: number
   dispatchBanner: { code: string; text: string; level: number } | null
@@ -217,7 +217,9 @@ export class HeatSystem {
       this.lastKnownPos.copy(position)
       this.hasLkp = true
       this.evadeDuration = STAR_COOLDOWN_SECONDS[this.wanted] ?? 20
-      this.evadeTimer = 0
+      if (policeSeePlayer || prev === 0 || this.wanted > prev) {
+        this.evadeTimer = 0
+      }
       if (prev === 0 && this.wanted > 0 && !policeSeePlayer) {
         this.dispatchEta = this.getConfiguredDispatchLatency(this.wanted)
       }
@@ -262,6 +264,7 @@ export class HeatSystem {
     policeSeePlayer: boolean,
     inStealthArea: boolean,
     identityEvasionMult = 1.0,
+    searchContext?: { nearestPatrolDist?: number },
   ): { starDropped: boolean; dispatchConfirmed: boolean; reinforcementEscalated: boolean } {
     let starDropped = false
     let dispatchConfirmed = false
@@ -351,6 +354,17 @@ export class HeatSystem {
       let drainRate = Math.max(0.75, identityEvasionMult)
       if (this.vehicleSwapBonusTimer > 0) drainRate *= 2.2
       if (inStealthArea) drainRate *= 1.65
+      if (this.hasLkp && this.dispatchEta <= 0) {
+        const searchRadius = 24 + this.wanted * 10
+        const distFromLkp = Math.hypot(playerPos.x - this.lastKnownPos.x, playerPos.z - this.lastKnownPos.z)
+        if (distFromLkp <= searchRadius) {
+          if (searchContext?.nearestPatrolDist !== undefined && searchContext.nearestPatrolDist <= 85) {
+            drainRate *= 0.35
+          }
+        } else {
+          drainRate *= 1.45
+        }
+      }
       this.evadeTimer += dt * drainRate
       if (this.evadeTimer >= this.evadeDuration) {
         this.wanted = Math.max(0, this.wanted - 1)

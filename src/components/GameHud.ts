@@ -6,7 +6,8 @@ import type { GangMapZone } from '../game/gangTurf'
 import { WantedHUD } from './WantedHUD'
 import { CombatHud, type CombatHudCallbacks, type CombatHudState } from './CombatHud'
 import { SmartphoneHud, type SmartphoneCallbacks, type SmartphoneState } from './SmartphoneHud'
-import type { ApbHudIntel } from '../game/policeKnowledge'
+import { resolvePatrolAiState, type ApbHudIntel, type PatrolAiState } from '../game/policeKnowledge'
+import { MISSIONS_CATALOG, type MissionHudTracker, type MissionOutcome } from '../game/missionLogic'
 
 export type HudDrawerAction = {
   id: string
@@ -50,8 +51,10 @@ export type HudState = {
   weaponName?: string
   weaponAmmoText?: string
   stamina?: number
+  staminaExhausted?: boolean
   focusGauge?: number
   focusActive?: boolean
+  focusCooldown?: boolean
   protagonist?: 'jason' | 'lucia'
   partnerActive?: boolean
   partnerBond?: number
@@ -66,6 +69,11 @@ export type HudState = {
   activeHotZoneLabel?: string | null
   stores?: { id: string; name: string; category: string; x: number; z: number; robbed: boolean; status?: string; cooldownSec?: number }[]
   activeStoreCategory?: string
+  customWaypoint?: { x: number; z: number } | null
+  missionTracker?: MissionHudTracker | null
+  missionMarkers?: Array<{ id: string; title: string; tag: string; x: number; z: number; completed: boolean }>
+  specialVehicles?: Array<{ x: number; z: number; label: string; kind: string }>
+  completedMissions?: string[]
   holdup?: {
     storeName: string
     intimidation: number
@@ -79,6 +87,7 @@ export type HudState = {
   apb?: ApbHudIntel | null
   apbTickerExpanded?: boolean
   grittyFilter?: boolean
+  carriedItemLabel?: string | null
   vehicleTelemetry?: {
     seatbeltLatched: boolean
     engineStalled: boolean
@@ -93,6 +102,11 @@ export type HudState = {
     isPersonal?: boolean
     alarmActive?: boolean
     hotwiringProgress?: number
+    boostFuel?: number
+    boostActive?: boolean
+    headlightsOn?: boolean
+    sirenActive?: boolean
+    damageStageLabel?: string
   } | null
 }
 
@@ -114,6 +128,9 @@ export type HudCallbacks = {
   onDrawerAction?: (actionId: string) => void
   onCloseDrawer?: () => void
   onSelectMapFilter?: (category: string) => void
+  onSetCustomWaypoint?: (x: number, z: number) => void
+  onClearCustomWaypoint?: () => void
+  onToggleFocus?: () => void
   switchProtagonist?: () => void
   combat?: CombatHudCallbacks
   phone?: SmartphoneCallbacks
@@ -129,65 +146,68 @@ const icons = {
   close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
   target: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg>',
   heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20S4 15 4 9.5a4.5 4.5 0 0 1 8-2.8 4.5 4.5 0 0 1 8 2.8C20 15 12 20 12 20Z"/></svg>',
+  bolt: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></svg>',
+  focus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.7"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6.5V12c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6.5L12 3Z"/></svg>',
+  rotatePhone: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 18h4M20 9a8 8 0 0 0-8-8M4 15a8 8 0 0 0 8 8"/></svg>',
 }
 
 const mapArt = (): string => `
   <svg class="vbn-map-art" viewBox="0 0 260 260" preserveAspectRatio="none" aria-hidden="true">
-    <rect width="260" height="260" fill="#11232c"/>
-    <path d="M0 0H260V260H0Z" fill="#173943"/>
-    <path d="M0 0H173V260H0Z" fill="#293b3b"/>
-    <path d="M0 0H57V260H0Z" fill="#314c3b"/>
-    <path d="M157 0H173V260H157Z" fill="#887f68"/>
-    <path d="M173 0V260" fill="none" stroke="#c1ad84" stroke-opacity=".8" stroke-width="2"/>
-    <path d="M0 34H155M0 70H155M0 106H155M0 142H155M0 178H155M0 214H170M0 250H155M65 0V260M95 0V260M130 0V260M152.5 0V260" fill="none" stroke="#aab4a9" stroke-opacity=".46" stroke-width="4"/>
-    <path d="M0 70H155M0 142H155M130 0V260M152.5 0V260" fill="none" stroke="#f7d687" stroke-opacity=".5" stroke-width="1" stroke-dasharray="3 4"/>
-    <path d="M70 40h20v23H70zm30 0h25v23h-25zm35 0h12v23h-12zM70 76h20v23H70zm30 0h25v23h-25zm35 0h12v23h-12zM70 112h20v23H70zm30 0h25v23h-25zm35 0h12v23h-12zM70 148h20v23H70zm30 0h25v23h-25zm35 0h12v23h-12zM70 184h20v23H70zm30 0h25v23h-25zm35 0h12v23h-12zM70 220h20v23H70zm30 0h25v23h-25zm35 0h12v23h-12z" fill="#415652" fill-opacity=".8"/>
-    <path d="M236 19v15m-7-7h15" stroke="#e7f6ee" stroke-width="1.3"/>
-    <text x="232" y="16" fill="#e7f6ee" font-size="9" font-family="sans-serif" font-weight="bold">N</text>
+    <rect width="260" height="260" fill="#0f172a"/>
+    <path d="M173 0H260V260H173Z" fill="#0284c7" fill-opacity=".42"/>
+    <path d="M0 0H173V260H0Z" fill="#1e293b"/>
+    <path d="M0 0H54V260H0Z" fill="#15803d" fill-opacity=".48"/>
+    <path d="M161 0H173V260H161Z" fill="#475569"/>
+    <path d="M173 0V260" fill="none" stroke="#38bdf8" stroke-opacity=".55" stroke-width="1.6"/>
+    <path d="M0 34H161M0 70H161M0 106H161M0 142H161M0 178H161M0 214H170M0 250H161M65 0V260M95 0V260M130 0V260M152.5 0V260" fill="none" stroke="#cbd5e1" stroke-opacity=".42" stroke-width="3.6"/>
+    <path d="M0 70H161M0 142H161M130 0V260M152.5 0V260" fill="none" stroke="#f8fafc" stroke-opacity=".62" stroke-width="1" stroke-dasharray="3 4"/>
+    <path d="M70 40h20v23H70zm30 0h25v23h-25zm35 0h12v23h-12zM70 76h20v23H70zm30 0h25v23h-25zm35 0h12v23h-12zM70 112h20v23H70zm30 0h25v23h-25zm35 0h12v23h-12zM70 148h20v23H70zm30 0h25v23h-25zm35 0h12v23h-12zM70 184h20v23H70zm30 0h25v23h-25zm35 0h12v23h-12zM70 220h20v23H70zm30 0h25v23h-25zm35 0h12v23h-12z" fill="#334155" fill-opacity=".86"/>
+    <path d="M236 19v15m-7-7h15" stroke="#e2e8f0" stroke-width="1.3"/>
+    <text x="232" y="16" fill="#e2e8f0" font-size="9" font-family="sans-serif" font-weight="bold">N</text>
   </svg>
   <svg class="vbn-map-zones" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg>
+  <svg class="vbn-map-route" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg>
   <svg class="vbn-map-cones" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg>
   <span class="vbn-map-marker vbn-marker-beach" title="Vice Beach"><i></i></span>
   <span class="vbn-map-marker vbn-marker-downtown" title="Downtown"><i></i></span>
   <span class="vbn-map-marker vbn-marker-port" title="Port Vice"><i></i></span>
   <span class="vbn-map-marker vbn-marker-wetlands" title="The Wetlands"><i></i></span>
-  <span class="vbn-map-lkp" title="Police search zone" hidden></span>
+  <span class="vbn-map-search-zone" title="Police Search Zone" hidden></span>
+  <span class="vbn-map-lkp" title="Last Known Position" hidden></span>
   <span class="vbn-map-hotzones"></span>
   <span class="vbn-map-stores"></span>
+  <span class="vbn-map-missions"></span>
+  <span class="vbn-map-specials"></span>
   <span class="vbn-map-homies"></span>
   <span class="vbn-map-rivals"></span>
   <span class="vbn-map-witnesses"></span>
   <span class="vbn-map-police"></span>
   <span class="vbn-map-homes"></span>
+  <span class="vbn-map-waypoint" title="Custom Waypoint" hidden></span>
   <span class="vbn-map-target" title="Current objective" hidden></span>
   <span class="vbn-map-player" aria-label="Your position"><i></i></span>`
 
 const controls = [
   ['W A S D', 'Move / drive'],
   ['MOUSE', 'Look / aim'],
-  ['SHIFT', 'Sprint'],
-  ['SPACE', 'Jump / handbrake'],
+  ['SHIFT', 'Sprint / Nitro boost (in car)'],
+  ['SPACE', 'Jump / handbrake drift'],
   ['F', 'Enter / exit vehicle'],
-  ['E', 'Interact / gym / food / cab / spray'],
+  ['H / L', 'Horn or Siren / Headlights'],
+  ['E', 'Grab shelf item / Pay at counter / Service'],
   ['C', 'Crouch / combat slide'],
   ['Q / RMB', 'Snap to cover / aim peek'],
   ['CLICK', 'Fire / blind-fire / brawl'],
-  ['SPACE (UNARMED)', 'Dodge sway in brawl'],
-  ['J / G / K / N', 'Stats / partner / switch lead / NPC talk'],
-  ['TAB / B / R / U', 'Wheel / mod / reload / focus slow-mo'],
-  ['M / T / P / V', 'Map / sky / phone / mask'],
+  ['CAPS / U / MMB', 'Focus tactical slow-mo'],
+  ['J / G / N', 'Stats / crew & partner / NPC talk'],
+  ['TAB / B / R', 'Wheel / mod / reload'],
+  ['M / T / P / V', 'City Map / sky / phone / mask'],
   ['PAD: L-STICK / RT / LT', 'Move, drive, accelerate & aim'],
   ['PAD: A / B / X / Y', 'Jump, crouch, reload & car/use'],
   ['PAD: RB / LB+D-PAD', 'Weapon wheel & phone/stats/mask'],
-  ['TOUCH: STICKS & ARCS', 'Virtual stick, drag aim & pedals'],
+  ['TOUCH: LANDSCAPE', 'Virtual stick, Focus, Map & pedals'],
   ['ESC / START', 'Pause'],
-]
-
-const missions = [
-  { id: 'intro', number: '01', title: 'WELCOME TO VICE BAY', description: 'Find your way from the neon strip to the downtown plaza.', tag: 'THE INTRODUCTION' },
-  { id: 'race', number: '02', title: 'MIDNIGHT RUN', description: 'Drive the checkpoints from the waterfront back to the strip.', tag: 'STREET RACE' },
-  { id: 'delivery', number: '03', title: 'DOCKSIDE DELIVERY', description: 'Pick up a package at the port and take it to the western safehouse.', tag: 'DELIVERY' },
-  { id: 'stunt', number: '04', title: 'STUNT DRIVER', description: 'Get behind the wheel and hit the stunt zone at speed.', tag: 'STUNT' },
 ]
 
 function formatClock(seconds: number): string {
@@ -226,6 +246,7 @@ export class GameHud {
   private view: View = 'title'
   private returnView: ReturnView = 'title'
   private toastTimer: number | undefined
+  private outcomeTimer: number | undefined
   private padFocusIndex = 0
   readonly gamePanel: HTMLElement
 
@@ -233,7 +254,7 @@ export class GameHud {
     this.element = document.createElement('div')
     this.element.className = 'vbn'
     this.element.innerHTML = this.template()
-    this.element.querySelector('.vbn-map-legend')?.insertAdjacentHTML('beforeend', '<p class="vbn-map-symbol-key">◆ OBJECTIVE &nbsp; · &nbsp; ■ SAFEHOUSE</p>')
+    this.element.querySelector('.vbn-map-legend')?.insertAdjacentHTML('beforeend', '<p class="vbn-map-symbol-key">◆ OBJECTIVE · ◎ WAYPOINT · ■ SAFEHOUSE</p>')
     root.replaceChildren(this.element)
 
     const wantedMount = this.element.querySelector<HTMLElement>('[data-wanted-mount]')!
@@ -266,7 +287,34 @@ export class GameHud {
     this.phone = new SmartphoneHud(gamePanel, phoneCallbacks)
 
     this.element.addEventListener('click', event => this.onClick(event))
+    const fullMap = this.element.querySelector<HTMLElement>('.vbn-full-map')
+    fullMap?.addEventListener('click', event => this.onMapClick(event, fullMap))
     this.showTitle()
+  }
+
+  setRotateBlocked(blocked: boolean): void {
+    const overlay = this.element.querySelector<HTMLElement>('[data-rotate-overlay]')
+    if (overlay) overlay.hidden = !blocked
+    document.body.classList.toggle('is-portrait-blocked', blocked)
+  }
+
+  showMissionOutcome(outcome: MissionOutcome): void {
+    const el = this.element.querySelector<HTMLElement>('[data-mission-outcome]')
+    if (!el) return
+    el.hidden = false
+    el.classList.toggle('is-complete', outcome.status === 'completed')
+    el.classList.toggle('is-failed', outcome.status === 'failed')
+    this.text('outcome-kicker', outcome.status === 'completed' ? 'MISSION PASSED' : 'MISSION FAILED')
+    this.text('outcome-title', outcome.title)
+    if (outcome.status === 'completed') {
+      this.text('outcome-detail', `+$${outcome.reward.toLocaleString('en-US')} CASH  ·  +${outcome.respect} RESPECT  ·  ${formatClock(outcome.seconds)}`)
+    } else {
+      this.text('outcome-detail', outcome.reason || 'Contract failed')
+    }
+    if (this.outcomeTimer !== undefined) window.clearTimeout(this.outcomeTimer)
+    this.outcomeTimer = window.setTimeout(() => {
+      el.hidden = true
+    }, 4500)
   }
 
   updatePhone(dt: number, state: SmartphoneState): void {
@@ -386,14 +434,75 @@ export class GameHud {
     this.text('mode', state.inVehicle ? 'IN VEHICLE' : 'ON FOOT')
     this.text('speed', `${Math.round(Math.abs(number(state.speed)))}`)
     this.text('prompt', state.prompt || '')
-    this.element.querySelectorAll<HTMLElement>('[data-health-fill]').forEach(el => { el.style.width = `${health}%` })
+    this.element.querySelectorAll<HTMLElement>('[data-health-fill]').forEach(el => {
+      el.style.width = `${health}%`
+      el.classList.toggle('is-low', health < 25)
+    })
+    this.element.querySelectorAll<HTMLElement>('[data-bar-row="health"]').forEach(el => {
+      el.classList.toggle('is-low', health < 25)
+    })
+
+    const armorRow = this.element.querySelector<HTMLElement>('[data-bar-row="armor"]')
+    if (armorRow) armorRow.hidden = armor <= 0
     this.element.querySelectorAll<HTMLElement>('[data-armor-fill]').forEach(el => { el.style.width = `${armor}%` })
-    this.element.querySelectorAll<HTMLElement>('[data-stamina-fill]').forEach(el => { el.style.width = `${stamina}%` })
+
+    this.element.querySelectorAll<HTMLElement>('[data-stamina-fill]').forEach(el => {
+      el.style.width = `${stamina}%`
+      el.classList.toggle('is-exhausted', Boolean(state.staminaExhausted || stamina < 12))
+    })
+    this.element.querySelectorAll<HTMLElement>('[data-bar-row="stamina"]').forEach(el => {
+      el.classList.toggle('is-exhausted', Boolean(state.staminaExhausted || stamina < 12))
+    })
+
     const focusPct = Math.max(0, Math.min(100, number(state.focusGauge ?? 100)))
     this.element.querySelectorAll<HTMLElement>('[data-focus-fill]').forEach(el => {
       el.style.width = `${focusPct}%`
       el.classList.toggle('is-active', Boolean(state.focusActive))
+      el.classList.toggle('is-cooldown', Boolean(state.focusCooldown))
     })
+    this.element.querySelectorAll<HTMLElement>('[data-bar-row="focus"]').forEach(el => {
+      el.classList.toggle('is-active', Boolean(state.focusActive))
+      el.classList.toggle('is-cooldown', Boolean(state.focusCooldown))
+    })
+
+    const trackerEl = this.element.querySelector<HTMLElement>('[data-mission-tracker]')
+    if (trackerEl) {
+      const tr = state.missionTracker
+      const showTracker = Boolean(tr && tr.active)
+      trackerEl.hidden = !showTracker
+      if (tr && showTracker) {
+        this.text('tr-title', `${tr.title}`)
+        this.text('tr-meta', `${tr.category} · ${tr.difficulty ?? 'Normal'} · +$${tr.rewardCash.toLocaleString('en-US')}`)
+        this.text('tr-dist', tr.distanceM > 0 ? `${tr.distanceM}m` : tr.progressText)
+        const timerEl = trackerEl.querySelector<HTMLElement>('[data-tr-timer]')
+        if (timerEl) {
+          timerEl.hidden = tr.timeLeftSec === null
+          if (tr.timeLeftSec !== null) {
+            timerEl.textContent = formatClock(tr.timeLeftSec)
+            timerEl.classList.toggle('is-urgent', tr.timeLeftSec <= 15)
+          }
+        }
+        const hpWrap = trackerEl.querySelector<HTMLElement>('[data-tr-hp-wrap]')
+        const hpFill = trackerEl.querySelector<HTMLElement>('[data-tr-hp-fill]')
+        if (hpWrap && hpFill) {
+          hpWrap.hidden = tr.targetHpPct === null
+          if (tr.targetHpPct !== null) {
+            hpFill.style.width = `${Math.round(tr.targetHpPct)}%`
+          }
+        }
+      }
+    }
+
+    if (state.completedMissions) {
+      const done = new Set(state.completedMissions)
+      this.element.querySelectorAll<HTMLButtonElement>('[data-mission]').forEach(btn => {
+        const id = btn.dataset.mission ?? ''
+        btn.classList.toggle('is-completed', done.has(id))
+        const badge = btn.querySelector<HTMLElement>('[data-mission-done]')
+        if (badge) badge.hidden = !done.has(id)
+      })
+    }
+
     const unreadSms = this.phone.getUnreadCount()
     const phoneBadge = this.element.querySelector<HTMLElement>('[data-phone-badge]')
     if (phoneBadge) {
@@ -482,6 +591,12 @@ export class GameHud {
     if (wipers) {
       wipers.hidden = !(state.inVehicle && (state.weather === 'rain' || state.weather === 'storm'))
     }
+    const carriedEl = this.element.querySelector<HTMLElement>('[data-carried-chip]')
+    if (carriedEl) {
+      carriedEl.hidden = !state.carriedItemLabel
+      if (state.carriedItemLabel) carriedEl.textContent = state.carriedItemLabel
+    }
+
     const vehMeta = this.element.querySelector<HTMLElement>('[data-vehicle-meta]')
     if (vehMeta) {
       const vt = state.vehicleTelemetry
@@ -491,6 +606,14 @@ export class GameHud {
         const tierLabel = `T${vt.securityTier ?? 1}`
         const fuelLabel = vt.fuel !== undefined ? `${vt.isElectric ? 'EV' : 'FUEL'} ${Math.round(vt.fuel)}%` : ''
         items.push(`<span class="${vt.seatbeltLatched ? '' : 'is-warn'}">${vt.isPersonal ? 'PERSONAL · ' : ''}${tierLabel} · ${vt.plateNumber}</span>`)
+        if (vt.boostFuel !== undefined) {
+          const boostPct = Math.round(vt.boostFuel)
+          items.push(`<span class="${vt.boostActive ? 'is-boost' : ''}">NITRO ${boostPct}%${vt.boostActive ? ' ⚡' : ''}</span>`)
+        }
+        items.push(`<span>LIGHTS ${vt.headlightsOn ? 'ON' : 'OFF'}${vt.sirenActive ? ' · SIREN ON' : ''}</span>`)
+        if (vt.damageStageLabel && vt.damageStageLabel !== 'Intact') {
+          items.push(`<span class="is-warn">BODY: ${vt.damageStageLabel.toUpperCase()}</span>`)
+        }
         if (fuelLabel) items.push(`<span class="${(vt.fuel ?? 100) < 18 ? 'is-warn' : ''}">${fuelLabel}</span>`)
         if ((vt.hotwiringProgress ?? 1) < 1) {
           items.push(`<span class="is-warn">HOTWIRING ${Math.round((vt.hotwiringProgress ?? 0) * 100)}%</span>`)
@@ -543,10 +666,40 @@ export class GameHud {
       el.hidden = !state.target
       if (state.target) place(el, state.target)
     })
-    this.element.querySelectorAll<HTMLElement>('.vbn-map-lkp').forEach(el => {
-      const lkp = heat?.lkp && !heat.inSight ? heat.lkp : null
+
+    const wp = state.customWaypoint ?? null
+    this.element.querySelectorAll<HTMLElement>('.vbn-map-waypoint').forEach(el => {
+      el.hidden = !wp
+      if (wp) place(el, wp)
+    })
+    const clearWpBtn = this.element.querySelector<HTMLButtonElement>('[data-action="clear-waypoint"]')
+    if (clearWpBtn) clearWpBtn.hidden = !wp
+    const wpDistM = wp ? Math.round(Math.hypot(wp.x - number(state.x), wp.z - number(state.z))) : 0
+    this.text('waypoint-dist', wp ? `WAYPOINT: ${wpDistM}m` : 'CLICK MAP TO PIN WAYPOINT')
+
+    const navTarget = state.target ?? wp
+    const routeSvgMarkup = navTarget
+      ? `<line class="vbn-map-route-line" x1="${x.toFixed(2)}" y1="${z.toFixed(2)}" x2="${toMapPct(number(navTarget.x)).toFixed(2)}" y2="${toMapPct(number(navTarget.z)).toFixed(2)}" />`
+      : ''
+    this.element.querySelectorAll<SVGSVGElement>('.vbn-map-route').forEach(svg => {
+      svg.innerHTML = routeSvgMarkup
+    })
+
+    const lkp = heat && heat.wanted > 0 && heat.lkp ? heat.lkp : null
+    const searchPct = heat ? Math.max(4, Math.min(48, (heat.searchRadius * 2 / 760) * 100)) : 0
+    this.element.querySelectorAll<HTMLElement>('.vbn-map-search-zone').forEach(el => {
       el.hidden = !lkp
-      if (lkp) place(el, lkp)
+      if (lkp) {
+        place(el, lkp)
+        el.style.width = `${searchPct.toFixed(2)}%`
+        el.style.height = `${searchPct.toFixed(2)}%`
+        el.classList.toggle('is-in-sight', Boolean(heat?.inSight))
+      }
+    })
+    this.element.querySelectorAll<HTMLElement>('.vbn-map-lkp').forEach(el => {
+      const showLkpDot = Boolean(lkp && !heat?.inSight)
+      el.hidden = !showLkpDot
+      if (showLkpDot && lkp) place(el, lkp)
     })
 
     const radarUnits = state.policeRadars ?? []
@@ -555,8 +708,9 @@ export class GameHud {
     const conesMarkup = radarUnits.map(unit => {
       const cx = toMapPct(number(unit.x))
       const cz = toMapPct(number(unit.z))
-      const isChase = Boolean(heat && heat.wanted > 0 && (unit.inSight || heat.inSight))
-      const isSearch = Boolean(heat && heat.wanted > 0 && !isChase)
+      const aiState: PatrolAiState = unit.aiState ?? resolvePatrolAiState(wanted, heat?.dispatchEta ?? 0, unit.inSight)
+      const isChase = aiState === 'engaging'
+      const isSearch = aiState === 'searching'
       const coneClass = unit.kind === 'military'
         ? 'vbn-cone is-military'
         : isChase
@@ -591,9 +745,19 @@ export class GameHud {
       })
     })
 
-    const policeMarkers = radarUnits.length > 0
-      ? radarUnits.map(u => ({ x: u.x, z: u.z, kind: u.kind }))
-      : (state.police ?? []).map(p => ({ x: p.x, z: p.z, kind: p.kind }))
+    const policeMarkers: Array<{ x: number; z: number; kind: string; aiState: PatrolAiState }> = radarUnits.length > 0
+      ? radarUnits.map(u => ({
+          x: u.x,
+          z: u.z,
+          kind: u.kind,
+          aiState: u.aiState ?? resolvePatrolAiState(wanted, heat?.dispatchEta ?? 0, u.inSight),
+        }))
+      : (state.police ?? []).map(p => ({
+          x: p.x,
+          z: p.z,
+          kind: p.kind,
+          aiState: resolvePatrolAiState(wanted, heat?.dispatchEta ?? 0, Boolean(heat?.inSight)),
+        }))
     this.element.querySelectorAll<HTMLElement>('.vbn-map-police').forEach(container => {
       while (container.children.length < policeMarkers.length) {
         const dot = document.createElement('i')
@@ -606,6 +770,8 @@ export class GameHud {
         el.classList.toggle('is-heli', unit.kind === 'heli')
         el.classList.toggle('is-swat', unit.kind === 'swat')
         el.classList.toggle('is-military', unit.kind === 'military')
+        el.classList.toggle('is-searching', unit.aiState === 'searching')
+        el.classList.toggle('is-engaging', unit.aiState === 'engaging')
         place(el, unit)
       })
     })
@@ -698,6 +864,37 @@ export class GameHud {
       while (container.children.length > state.safehouses.length) container.lastElementChild?.remove()
       state.safehouses.forEach((home, index) => place(container.children[index] as HTMLElement, home))
     })
+
+    const missionPins = state.missionMarkers ?? []
+    this.element.querySelectorAll<HTMLElement>('.vbn-map-missions').forEach(container => {
+      while (container.children.length < missionPins.length) {
+        const pin = document.createElement('i')
+        pin.className = 'vbn-map-mission-pin'
+        container.append(pin)
+      }
+      while (container.children.length > missionPins.length) container.lastElementChild?.remove()
+      missionPins.forEach((pinData, index) => {
+        const el = container.children[index] as HTMLElement
+        el.title = `${pinData.title} (${pinData.tag})${pinData.completed ? ' · COMPLETED' : ''}`
+        el.classList.toggle('is-completed', pinData.completed)
+        place(el, pinData)
+      })
+    })
+
+    const specialVehs = state.specialVehicles ?? []
+    this.element.querySelectorAll<HTMLElement>('.vbn-map-specials').forEach(container => {
+      while (container.children.length < specialVehs.length) {
+        const pin = document.createElement('i')
+        pin.className = 'vbn-map-special-pin'
+        container.append(pin)
+      }
+      while (container.children.length > specialVehs.length) container.lastElementChild?.remove()
+      specialVehs.forEach((sv, index) => {
+        const el = container.children[index] as HTMLElement
+        el.title = `${sv.label} (${sv.kind})`
+        place(el, sv)
+      })
+    })
   }
 
   toast(message: string): void {
@@ -758,6 +955,16 @@ export class GameHud {
     }
   }
 
+  private onMapClick(event: MouseEvent, fullMap: HTMLElement): void {
+    const rect = fullMap.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    const ratioX = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
+    const ratioY = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height))
+    const worldX = Math.round(ratioX * 760 - 380)
+    const worldZ = Math.round(ratioY * 760 - 380)
+    this.callbacks.onSetCustomWaypoint?.(worldX, worldZ)
+  }
+
   private onClick(event: MouseEvent): void {
     const el = event.target as Element
     const drawerBtn = el.closest<HTMLButtonElement>('[data-drawer-act]')
@@ -786,6 +993,7 @@ export class GameHud {
         window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape', bubbles: true }))
         break
       case 'map': this.callbacks.map(); this.showMap(); break
+      case 'clear-waypoint': this.callbacks.onClearCustomWaypoint?.(); break
       case 'controls': this.showControls(); break
       case 'missions': this.returnView = this.baseView(); this.setView('missions'); break
       case 'leaderboard': this.returnView = this.baseView(); this.setView('leaderboard'); this.text('board-status', ''); void this.refreshLeaderboard(); break
@@ -798,6 +1006,11 @@ export class GameHud {
       case 'phone-toggle': this.callbacks.togglePhone?.(); break
       case 'touch-toggle': this.callbacks.toggleTouch?.(); break
       case 'switch-lead': this.callbacks.switchProtagonist?.(); break
+      case 'dismiss-outcome': {
+        const card = this.element.querySelector<HTMLElement>('[data-mission-outcome]')
+        if (card) card.hidden = true
+        break
+      }
       case 'quit': this.callbacks.quit(); this.showTitle(); break
       case 'mission': {
         const id = button.dataset.mission
@@ -870,8 +1083,39 @@ export class GameHud {
         <aside class="vbn-drawer" data-hud-drawer hidden></aside>
         <div class="vbn-game-top-left">
           <div class="vbn-hud-kicker"><span class="vbn-live-dot"></span> VICE BAY <b>/</b> <span data-value="district">VICE BAY</span> <b>·</b> <button type="button" class="vbn-lead-chip" data-action="switch-lead" data-lead-badge>JASON</button></div>
+          <div class="vbn-top-bars" aria-label="Player status bars">
+            <div class="vbn-bar-row is-health" data-bar-row="health">
+              <span class="vbn-bar-ico" aria-hidden="true">${icons.heart}</span>
+              <span class="vbn-bar-track"><i data-health-fill></i></span>
+              <b class="vbn-bar-val" data-value="health">100</b>
+            </div>
+            <div class="vbn-bar-row is-armor" data-bar-row="armor" hidden>
+              <span class="vbn-bar-ico" aria-hidden="true">${icons.shield}</span>
+              <span class="vbn-bar-track"><i data-armor-fill></i></span>
+              <b class="vbn-bar-val" data-value="armor">0</b>
+            </div>
+            <div class="vbn-bar-row is-stamina" data-bar-row="stamina">
+              <span class="vbn-bar-ico" aria-hidden="true">${icons.bolt}</span>
+              <span class="vbn-bar-track"><i data-stamina-fill></i></span>
+              <span class="vbn-bar-tag">STA</span>
+            </div>
+            <div class="vbn-bar-row is-focus" data-bar-row="focus">
+              <span class="vbn-bar-ico" aria-hidden="true">${icons.focus}</span>
+              <span class="vbn-bar-track"><i data-focus-fill></i></span>
+              <span class="vbn-bar-tag">FOC</span>
+            </div>
+          </div>
+          <div class="vbn-mission-tracker" data-mission-tracker hidden>
+            <div class="vbn-tracker-head">
+              <strong data-value="tr-title">MISSION</strong>
+              <span class="vbn-tracker-timer" data-tr-timer hidden>00:00</span>
+            </div>
+            <div class="vbn-tracker-sub"><span data-value="tr-meta">CONTRACT</span><b data-value="tr-dist">0m</b></div>
+            <div class="vbn-tracker-hp" data-tr-hp-wrap hidden><small>CARGO INTEGRITY</small><span><i data-tr-hp-fill></i></span></div>
+          </div>
           <div class="vbn-objective"><span class="vbn-objective-icon">${icons.target}</span><div><small>CURRENT OBJECTIVE</small><strong data-value="objective">Explore Vice Bay</strong></div></div>
           <div class="vbn-world-meta"><span data-value="time">--:--</span><i></i><span data-value="weather">CLEAR</span><i></i><span data-value="mode">ON FOOT</span><i></i><span class="vbn-squad-pill" data-squad-badge>HOMIES 0/1</span></div>
+          <div class="vbn-carried-chip" data-carried-chip hidden></div>
         </div>
         <div class="vbn-game-top-right">
           <div class="vbn-economy-stack">
@@ -879,7 +1123,13 @@ export class GameHud {
             <div class="vbn-bank-row"><span>BANK <b data-value="bank">$0</b></span><span class="vbn-loot-chip" data-loot-box hidden>LOOT <b data-value="loot">$0</b></span></div>
           </div>
           <div data-wanted-mount></div>
-          <div class="vbn-vitals"><span class="vbn-vital-icon">${icons.heart}</span><div class="vbn-health"><div><small>HEALTH</small><b data-value="health">100</b></div><span class="vbn-health-track"><i data-health-fill></i></span><div class="vbn-armor-row"><small>ARMOR</small><b data-value="armor">0</b></div><span class="vbn-armor-track"><i data-armor-fill></i></span><span class="vbn-stamina-track"><i data-stamina-fill></i></span><span class="vbn-focus-track"><i data-focus-fill></i></span></div><div class="vbn-ammo"><small data-value="weapon">WEAPON / AMMO</small><strong data-value="ammo">0</strong></div></div>
+          <div class="vbn-ammo-chip"><small data-value="weapon">WEAPON / AMMO</small><strong data-value="ammo">0</strong></div>
+        </div>
+        <div class="vbn-mission-outcome" data-mission-outcome hidden>
+          <small data-value="outcome-kicker">MISSION PASSED</small>
+          <strong data-value="outcome-title">CONTRACT</strong>
+          <span data-value="outcome-detail">+$2,500 CASH</span>
+          <button type="button" class="vbn-outcome-close" data-action="dismiss-outcome" aria-label="Dismiss mission outcome">OK</button>
         </div>
         <div class="vbn-game-bottom-left">
           <div class="vbn-minimap-frame"><div class="vbn-minimap">${mapArt()}</div></div>
@@ -890,7 +1140,7 @@ export class GameHud {
       </section>
 
       <section class="vbn-overlay" data-view-panel="pause" aria-label="Pause menu" hidden>
-        <div class="vbn-modal vbn-pause-modal"><div class="vbn-modal-top"><span>VICE BAY NIGHTS <b>/</b> PAUSE MENU</span><span class="vbn-modal-index">01 — 04</span></div><p class="vbn-section-label">TAKE A BREATH</p><h2>PAUSED<span>.</span></h2><p class="vbn-modal-copy">The city can wait. For a moment.</p><nav class="vbn-modal-menu" aria-label="Pause options"><button type="button" class="vbn-btn vbn-btn-primary" data-action="resume"><span><strong>RESUME GAME</strong></span>${icons.arrow}</button><button type="button" class="vbn-menu-row" data-action="map"><span>CITY MAP</span><span>↗</span></button><button type="button" class="vbn-menu-row" data-action="missions"><span>MISSION SELECT</span><span>↗</span></button><button type="button" class="vbn-menu-row" data-action="replay-intro"><span>REPLAY OPENING STORY (2:00)</span><span>▶</span></button><button type="button" class="vbn-menu-row" data-action="leaderboard"><span>FIRESTORE LEADERBOARD</span><span>↗</span></button><button type="button" class="vbn-menu-row" data-action="auth"><span data-value="auth-pause">SIGN IN WITH GOOGLE (CLOUD SAVE)</span><span>✦</span></button><button type="button" class="vbn-menu-row" data-action="controls"><span>CONTROLS</span><span>↗</span></button><button type="button" class="vbn-menu-row" data-action="touch-toggle"><span data-value="touch-mode">TOUCH PAD: AUTO</span><span>✦</span></button><button type="button" class="vbn-menu-row" data-action="audio"><span>TOGGLE AUDIO</span><span>↗</span></button><button type="button" class="vbn-menu-row" data-action="weather"><span>CHANGE WEATHER</span><span>↗</span></button><button type="button" class="vbn-menu-row vbn-quit" data-action="quit"><span>RETURN TO TITLE</span><span>↗</span></button></nav><div class="vbn-modal-foot">THE NIGHT IS STILL YOUNG <span>✦</span></div></div>
+        <div class="vbn-modal vbn-pause-modal"><div class="vbn-modal-top"><span>VICE BAY NIGHTS <b>/</b> PAUSE MENU</span><span class="vbn-modal-index">01 — 04</span></div><p class="vbn-section-label">TAKE A BREATH</p><h2>PAUSED<span>.</span></h2><p class="vbn-modal-copy">The city can wait. For a moment.</p><nav class="vbn-modal-menu" aria-label="Pause options"><button type="button" class="vbn-btn vbn-btn-primary" data-action="resume"><span><strong>RESUME GAME</strong></span>${icons.arrow}</button><button type="button" class="vbn-menu-row" data-action="map"><span>CITY MAP <kbd>M</kbd></span><span>↗</span></button><button type="button" class="vbn-menu-row" data-action="missions"><span>MISSION SELECT (${MISSIONS_CATALOG.length})</span><span>↗</span></button><button type="button" class="vbn-menu-row" data-action="replay-intro"><span>REPLAY OPENING STORY (2:00)</span><span>▶</span></button><button type="button" class="vbn-menu-row" data-action="leaderboard"><span>FIRESTORE LEADERBOARD</span><span>↗</span></button><button type="button" class="vbn-menu-row" data-action="auth"><span data-value="auth-pause">SIGN IN WITH GOOGLE (CLOUD SAVE)</span><span>✦</span></button><button type="button" class="vbn-menu-row" data-action="controls"><span>CONTROLS</span><span>↗</span></button><button type="button" class="vbn-menu-row" data-action="touch-toggle"><span data-value="touch-mode">TOUCH PAD: AUTO</span><span>✦</span></button><button type="button" class="vbn-menu-row" data-action="audio"><span>TOGGLE AUDIO</span><span>↗</span></button><button type="button" class="vbn-menu-row" data-action="weather"><span>CHANGE WEATHER</span><span>↗</span></button><button type="button" class="vbn-menu-row vbn-quit" data-action="quit"><span>RETURN TO TITLE</span><span>↗</span></button></nav><div class="vbn-modal-foot">THE NIGHT IS STILL YOUNG <span>✦</span></div></div>
       </section>
 
       <section class="vbn-overlay" data-view-panel="leaderboard" aria-label="Firestore leaderboard" hidden>
@@ -898,7 +1148,7 @@ export class GameHud {
       </section>
 
       <section class="vbn-overlay" data-view-panel="missions" aria-label="Mission selection" hidden>
-        <div class="vbn-modal vbn-wide-modal"><div class="vbn-modal-top"><span>VICE BAY NIGHTS <b>/</b> CONTRACTS</span><button class="vbn-close" data-action="back" type="button" aria-label="Back">${icons.close}</button></div><p class="vbn-section-label">MAKE YOUR MOVE</p><h2>MISSION <span>SELECT.</span></h2><p class="vbn-modal-copy">Pick a story and take it to the streets.</p><div class="vbn-missions">${missions.map(mission => `<button type="button" class="vbn-mission" data-action="mission" data-mission="${mission.id}"><span class="vbn-mission-no">${mission.number}</span><span class="vbn-mission-main"><small>${mission.tag}</small><strong>${mission.title}</strong><span>${mission.description}</span></span><span class="vbn-mission-arrow">↗</span></button>`).join('')}</div><button class="vbn-back" type="button" data-action="back">← &nbsp; BACK</button></div>
+        <div class="vbn-modal vbn-wide-modal"><div class="vbn-modal-top"><span>VICE BAY NIGHTS <b>/</b> ${MISSIONS_CATALOG.length} CONTRACTS</span><button class="vbn-close" data-action="back" type="button" aria-label="Back">${icons.close}</button></div><p class="vbn-section-label">MAKE YOUR MOVE</p><h2>MISSION <span>SELECT.</span></h2><p class="vbn-modal-copy">Pick any contract across Vice Bay and hit the streets.</p><div class="vbn-missions">${MISSIONS_CATALOG.map(mission => `<button type="button" class="vbn-mission" data-action="mission" data-mission="${mission.id}"><span class="vbn-mission-no">${mission.number}</span><span class="vbn-mission-main"><small>${mission.tag} · ${mission.difficulty.toUpperCase()} <em class="vbn-mission-done" data-mission-done hidden>✓ COMPLETED</em></small><strong>${mission.title}</strong><span>${mission.description}</span><b class="vbn-mission-pay">+$${mission.reward.toLocaleString('en-US')} · +${mission.respect} REP</b></span><span class="vbn-mission-arrow">↗</span></button>`).join('')}</div><button class="vbn-back" type="button" data-action="back">← &nbsp; BACK</button></div>
       </section>
 
       <section class="vbn-overlay" data-view-panel="controls" aria-label="Controls" hidden>
@@ -906,8 +1156,16 @@ export class GameHud {
       </section>
 
       <section class="vbn-overlay vbn-map-overlay" data-view-panel="map" aria-label="City map" hidden>
-        <div class="vbn-modal vbn-map-modal"><div class="vbn-modal-top"><span>VICE BAY NIGHTS <b>/</b> CITY DIRECTORY · 20 ENTERABLE STORES</span><button class="vbn-close" data-action="back" type="button" aria-label="Close map">${icons.close}</button></div><div class="vbn-map-heading"><div><p class="vbn-section-label">FIND YOUR WAY</p><h2>VICE BAY <span>MAP.</span></h2></div><div class="vbn-map-heading-meta"><small>YOU ARE IN</small><strong data-value="district">VICE BAY</strong></div></div><div class="vbn-map-filters"><button type="button" data-map-filter="all">ALL (20)</button><button type="button" data-map-filter="weapons">WEAPONS</button><button type="button" data-map-filter="food">DINING</button><button type="button" data-map-filter="fashion">FASHION</button><button type="button" data-map-filter="auto">AUTO &amp; CHOP</button><button type="button" data-map-filter="finance">BANK &amp; FENCE</button><button type="button" data-map-filter="lifestyle">GYM/INK</button><button type="button" data-map-filter="market">24/7 MART</button><button type="button" data-map-filter="medical">CLINIC</button></div><div class="vbn-map-layout"><div class="vbn-full-map">${mapArt()}<span class="vbn-map-label vbn-map-label-beach">VICE BEACH</span><span class="vbn-map-label vbn-map-label-downtown">DOWNTOWN</span><span class="vbn-map-label vbn-map-label-port">PORT VICE</span><span class="vbn-map-label vbn-map-label-wetlands">THE WETLANDS</span></div><div class="vbn-map-legend"><p class="vbn-section-label">THE DISTRICTS</p><div><i class="vbn-dot pink"></i><span>01 <strong>VICE BEACH</strong><small>Beachfront / nightlife</small></span></div><div><i class="vbn-dot cyan"></i><span>02 <strong>DOWNTOWN</strong><small>City center / bank</small></span></div><div><i class="vbn-dot yellow"></i><span>03 <strong>PORT VICE</strong><small>Waterfront / warehouses</small></span></div><div><i class="vbn-dot green"></i><span>04 <strong>THE WETLANDS</strong><small>Outskirts / open roads</small></span></div><p class="vbn-legend-you"><i></i> YOUR POSITION</p></div></div><button class="vbn-back" type="button" data-action="back">← &nbsp; BACK</button></div>
+        <div class="vbn-modal vbn-map-modal"><div class="vbn-modal-top"><span>VICE BAY NIGHTS <b>/</b> CITY DIRECTORY · PRESS <kbd>M</kbd> OR <kbd>ESC</kbd> TO CLOSE</span><button class="vbn-close" data-action="back" type="button" aria-label="Close map">${icons.close}</button></div><div class="vbn-map-heading"><div><p class="vbn-section-label">FIND YOUR WAY</p><h2>VICE BAY <span>MAP.</span></h2></div><div class="vbn-map-heading-meta"><small data-value="waypoint-dist">CLICK MAP TO PIN WAYPOINT</small><strong data-value="district">VICE BAY</strong><button type="button" class="vbn-clear-wp-btn" data-action="clear-waypoint" hidden>CLEAR WAYPOINT</button></div></div><div class="vbn-map-filters"><button type="button" data-map-filter="all">ALL (20)</button><button type="button" data-map-filter="weapons">WEAPONS</button><button type="button" data-map-filter="food">DINING</button><button type="button" data-map-filter="fashion">FASHION</button><button type="button" data-map-filter="auto">AUTO &amp; CHOP</button><button type="button" data-map-filter="finance">BANK &amp; FENCE</button><button type="button" data-map-filter="lifestyle">GYM/INK</button><button type="button" data-map-filter="market">24/7 MART</button><button type="button" data-map-filter="medical">CLINIC</button></div><div class="vbn-map-layout"><div class="vbn-full-map" role="button" tabindex="0" aria-label="Interactive city map — click to set waypoint">${mapArt()}<span class="vbn-map-label vbn-map-label-beach">VICE BEACH</span><span class="vbn-map-label vbn-map-label-downtown">DOWNTOWN</span><span class="vbn-map-label vbn-map-label-port">PORT VICE</span><span class="vbn-map-label vbn-map-label-wetlands">THE WETLANDS</span></div><div class="vbn-map-legend"><p class="vbn-section-label">THE DISTRICTS</p><div><i class="vbn-dot pink"></i><span>01 <strong>VICE BEACH</strong><small>Beachfront / nightlife</small></span></div><div><i class="vbn-dot cyan"></i><span>02 <strong>DOWNTOWN</strong><small>City center / bank</small></span></div><div><i class="vbn-dot yellow"></i><span>03 <strong>PORT VICE</strong><small>Waterfront / warehouses</small></span></div><div><i class="vbn-dot green"></i><span>04 <strong>THE WETLANDS</strong><small>Outskirts / open roads</small></span></div><p class="vbn-legend-you"><i></i> YOUR POSITION</p></div></div><button class="vbn-back" type="button" data-action="back">← &nbsp; BACK</button></div>
       </section>
+      <div class="vbn-rotate-overlay" data-rotate-overlay role="dialog" aria-modal="true" aria-label="Rotate device to landscape" hidden>
+        <div class="vbn-rotate-card">
+          <span class="vbn-rotate-icon">${icons.rotatePhone}</span>
+          <small>VICE BAY NIGHTS · MOBILE</small>
+          <strong>ROTATE DEVICE TO LANDSCAPE</strong>
+          <p>Turn your phone sideways for widescreen driving, Focus aim, and touch controls.</p>
+        </div>
+      </div>
       <div class="vbn-toast" role="status" aria-live="polite"></div>`
   }
 }

@@ -79,9 +79,15 @@ export class LoadingScreen {
       label: 'DROPPING INTO VICE BAY',
       detail: 'All systems online — welcome to the streets.',
     })
+    const deadline = performance.now() + 850
     await new Promise<void>(resolve => {
       const check = () => {
-        if (this.progress >= 99.4) {
+        if (this.progress >= 99.4 || performance.now() >= deadline) {
+          this.progress = 100
+          const fill = this.element.querySelector<HTMLElement>('[data-load-fill]')
+          const pct = this.element.querySelector<HTMLElement>('[data-load-pct]')
+          if (fill) fill.style.width = '100%'
+          if (pct) pct.textContent = '100%'
           resolve()
           return
         }
@@ -99,10 +105,11 @@ export class LoadingScreen {
   private startAnimationLoop(): void {
     const tick = (now: number) => {
       if (this.dismissed) return
-      const dt = Math.min(0.08, (now - this.lastTick) / 1000)
+      const dt = Math.min(0.25, Math.max(0.016, (now - this.lastTick) / 1000))
       this.lastTick = now
 
-      const step = Math.max(18, (this.targetProgress - this.progress) * 4.2) * dt
+      const rate = this.targetProgress >= 100 ? 7.5 : 4.2
+      const step = Math.max(24, (this.targetProgress - this.progress) * rate) * dt
       this.progress = Math.min(this.targetProgress, this.progress + step)
 
       const fill = this.element.querySelector<HTMLElement>('[data-load-fill]')

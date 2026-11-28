@@ -133,6 +133,7 @@ export function mergeCitySaves(local: CitySave, remote: Partial<CitySave>): City
 
 export async function loadCloudPlayerSave(uid: string): Promise<Partial<CitySave> | null> {
   if (!VALID_ID.test(uid)) return null
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null
   const path = `players/${uid}`
   try {
     const snap = await getDoc(doc(db, 'players', uid))
@@ -381,6 +382,7 @@ export async function submitLeaderboardToFirestore(
 }
 
 export async function listLeaderboardFromFirestore(maxEntries = 10): Promise<CloudLeaderboardRow[]> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return []
   const path = 'leaderboard'
   try {
     const q = query(

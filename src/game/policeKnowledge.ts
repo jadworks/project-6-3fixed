@@ -47,6 +47,47 @@ export type LiveSuspectObservation = {
   vehicle: KnownVehicleIntel | null
 }
 
+export type PatrolAiState = 'idle' | 'searching' | 'engaging'
+
+export type DetectionSuspicionInput = {
+  current: number
+  inCone: boolean
+  distance: number
+  maxRange: number
+  wanted: number
+  masked: boolean
+  dt: number
+}
+
+/**
+ * Determine patrol unit tactical AI state:
+ * - 'idle' when no wanted level
+ * - 'searching' while dispatchLatency timer is active or without active line-of-sight
+ * - 'engaging' only after dispatchLatency expires AND unit has line-of-sight
+ */
+export function resolvePatrolAiState(wanted: number, dispatchEta: number, inSight: boolean): PatrolAiState {
+  if (wanted <= 0) return 'idle'
+  if (dispatchEta > 0 || !inSight) return 'searching'
+  return 'engaging'
+}
+
+/**
+ * Progressive detection buildup when entering a police vision cone while evading:
+ * prevents instant 0-frame telepathic snapping at 1-2 stars or when disguised/distant.
+ */
+export function stepDetectionSuspicion(input: DetectionSuspicionInput): number {
+  const cur = Math.max(0, Math.min(1, input.current))
+  if (!input.inCone) {
+    return Math.max(0, cur - Math.max(0, input.dt) * 0.65)
+  }
+  if (input.distance <= 6.5 || input.wanted >= 4) return 1
+  const distNorm = Math.max(0.25, Math.min(1.4, 1 - input.distance / Math.max(12, input.maxRange) + 0.45))
+  const starScale = 0.72 + Math.max(1, input.wanted) * 0.24
+  const maskScale = input.masked ? 0.68 : 1.0
+  const fillRate = 1.15 * distNorm * starScale * maskScale
+  return Math.min(1, cur + Math.max(0, input.dt) * fillRate)
+}
+
 /**
  * GTA 6 Suspect Description, Police Recognition, Mask/Identity & Plate Tracking:
  * - Dispatch knowledge ONLY updates inside active police vision cones or upon completed 911 calls.
@@ -64,6 +105,7 @@ export class PoliceKnowledgeSystem {
     knownVehicle: null,
   }
   private outfitWasLogged = false
+  suspicion = 0
 
   get currentOutfit(): OutfitSpec {
     return OUTFIT_CATALOG[this.outfitIndex % OUTFIT_CATALOG.length]
@@ -77,6 +119,20 @@ export class PoliceKnowledgeSystem {
       knownVehicle: null,
     }
     this.outfitWasLogged = false
+    this.suspicion = 0
+  }
+
+  stepSuspicion(inCone: boolean, dt: number, distance = 18, maxRange = 36, wanted = 1): number {
+    this.suspicion = stepDetectionSuspicion({
+      current: this.suspicion,
+      inCone,
+      distance,
+      maxRange,
+      wanted,
+      masked: this.masked && !this.knowledge.faceIdentified,
+      dt,
+    })
+    return this.suspicion
   }
 
   toggleMask(): boolean {

@@ -5,7 +5,7 @@ import { ViceAudio } from '../engine/viceAudio'
 import { GameHud } from '../components/GameHud'
 import { ViceWorld, type ViceWeather } from './viceWorld'
 import { VicePlayer } from './vicePlayer'
-import { VehicleSystem } from './vehicles'
+import { VehicleSystem, getVehicleDamageStage } from './vehicles'
 import { CityLife } from './cityLife'
 import { MissionDirector } from './missionLogic'
 import { WorldProps } from './worldProps'
@@ -14,7 +14,7 @@ import { CutsceneDirector, type CutsceneId, playMissionCard } from './cutscene'
 import { HeatSystem } from './heatSystem'
 import { OnlineLeaderboard } from './onlineLeaderboard'
 import { signInWithGoogle, signOutPlayer, subscribeAuth } from '../firebase/client'
-import { flushPendingCloudSync, loadCloudPlayerSave, mergeCitySaves, persistPlayerState } from '../firebase/cloudStore'
+import { flushPendingCloudSync, isTransientFirestoreError, loadCloudPlayerSave, mergeCitySaves, persistPlayerState } from '../firebase/cloudStore'
 import type { User } from 'firebase/auth'
 import { resolvePlayerCollision, supportHeightAt, worldRayDistance } from './worldCollision'
 import { CONFIG } from './config'
@@ -27,7 +27,14 @@ import type { PhoneRingtone } from '../components/SmartphoneHud'
 import type { HudDrawerState } from '../components/GameHud'
 import { TouchControls } from '../components/TouchControls'
 import { WEAPON_CATALOG } from './weapons'
-import { StoreWorld, getCooldownRemaining, getStoreStatus } from './storeWorld'
+import { StoreWorld, getCooldownRemaining, getStoreStatus, isPointInsideStore } from './storeWorld'
+import {
+  grabShelfItem,
+  isRetailCarryItem,
+  resolveCounterCheckout,
+  resolveExitTheft,
+  type CarriedStoreItem,
+} from './storeShopping'
 import {
   STORES_CATALOG,
   STORE_CATEGORY_LABELS,
@@ -42,13 +49,20 @@ import {
   LOADOUT_LIMITS,
   PartnerWingman,
   bondBonusMultipliers,
+  createFocusState,
   getConductTier,
+  grantFocusBonus,
   isHandgunWeapon,
   isLongGunWeapon,
+  resetFocus,
   resolveNpcDialogue,
+  stepFocus,
+  toggleFocus,
+  type FocusState,
   type NpcDialogueTone,
   type ProtagonistId,
 } from './gta6Systems'
+import type { ContractSpec } from './missionLogic'
 
 type Mode = 'title' | 'playing' | 'pause' | 'map' | 'cutscene'
 type Tracer = { mesh: THREE.Line; life: number }
@@ -121,6 +135,7 @@ abstract class ViceSessionBase {
   protected activeStoreId: string | null = null
   protected activeDialogueNpcId: string | null = null
   protected activeDialogueWitness = false
+  protected carriedStoreItem: CarriedStoreItem | null = null
   protected taxiRide: { dest: 'objective' | 'safehouse' | 'respray'; target: THREE.Vector3; label: string; cabPos: THREE.Vector3; cabHeading: number } | null = null
   protected lastHailedCabPos: THREE.Vector3 | null = null
   abstract readonly ui: GameHud
@@ -365,6 +380,12 @@ abstract class ViceSessionBase {
     }
   }
 
+  protected discountedStorePrice(basePrice: number): number {
+    if (basePrice <= 0) return 0
+    const discountPct = this.turf.getAlliedBenefits().storeDiscountPct
+    return Math.max(1, Math.round(basePrice * (1 - discountPct / 100)))
+  }
+
   protected buildInteractionPrompt(near: NearbyInteractables): { prompt: string; shortPrompt: string } {
     if (this.taxiRide) {
       return {
@@ -377,8 +398,29 @@ abstract class ViceSessionBase {
     if (near.nearPersonalTrunk && near.personalCar) {
       return { prompt: `E  OPEN ${near.personalCar.name.toUpperCase()} TRUNK ARMORY`, shortPrompt: 'TRUNK ARMORY' }
     }
+    if (!this.vehicles.active && near.storeWorld) {
+      const sw = near.storeWorld
+      if (this.carriedStoreItem && sw.nearCounter && sw.store.spec.id === this.carriedStoreItem.storeId) {
+        const price = this.discountedStorePrice(this.carriedStoreItem.item.price)
+        return {
+          prompt: `E  PAY FOR ${this.carriedStoreItem.item.label.toUpperCase()} ($${price}) AT CAISSE`,
+          shortPrompt: `PAY $${price}`,
+        }
+      }
+      if (sw.nearShelfSlot) {
+        const price = this.discountedStorePrice(sw.nearShelfSlot.item.price)
+        return {
+          prompt: `E  GRAB ${sw.nearShelfSlot.item.label.toUpperCase()} ($${price}) · PAY AT CAISSE OR WALK OUT TO STEAL`,
+          shortPrompt: 'GRAB ITEM',
+        }
+      }
+      if (sw.nearSafe && !sw.store.safeCracked) {
+        return { prompt: `E  CRACK SAFE / ${sw.store.spec.name.toUpperCase()} COUNTER`, shortPrompt: 'SAFE / STORE' }
+      }
+      return { prompt: `E  COUNTER / HOLDUP / SERVICES — ${sw.store.spec.name.toUpperCase()}`, shortPrompt: 'COUNTER' }
+    }
     if (near.storeWorld) {
-      return { prompt: `E  ENTER / SHOP / ROB ${near.storeWorld.store.spec.name.toUpperCase()}`, shortPrompt: 'ENTER STORE' }
+      return { prompt: `E  COUNTER / SERVICES — ${near.storeWorld.store.spec.name.toUpperCase()}`, shortPrompt: 'STORE' }
     }
     if (near.amb) return { prompt: 'E  AMBULANCE HEAL (+100 HP)', shortPrompt: 'HEAL +100' }
     if (near.cabNearby) return { prompt: 'E  HAIL YELLOW CAB', shortPrompt: 'HAIL CAB' }
@@ -413,10 +455,14 @@ export class ViceGame extends ViceSessionBase {
   private softwareGlRenderAccum = 1
   private crankSoundCooldown = 0
   private fuelNoticeCooldown = 0
-  private focusGauge = 100
-  private focusActive = false
+  private prevBoostActive = false
+  private focusState: FocusState = createFocusState(100)
   private activeStoreCategory = 'all'
   private customWaypoint: THREE.Vector3 | null = null
+  private wasInsideAnyStore = false
+  private portraitBlocked = false
+  private orientationLockAttempted = false
+  private missionTargets: Array<{ mesh: THREE.Group; hp: number; maxHp: number; fireCooldown: number; alive: boolean }> = []
   private lastSavedPos = new THREE.Vector3()
   private lastSavedWanted = 0
   private lastSavedWeapon = 'pistol'
@@ -477,6 +523,16 @@ export class ViceGame extends ViceSessionBase {
       onDrawerAction: actionId => this.handleDrawerAction(actionId),
       onCloseDrawer: () => this.closeDrawer(),
       onSelectMapFilter: cat => { this.activeStoreCategory = cat },
+      onSetCustomWaypoint: (wx, wz) => {
+        this.customWaypoint = new THREE.Vector3(wx, 0, wz)
+        const dist = Math.round(Math.hypot(wx - this.player.root.position.x, wz - this.player.root.position.z))
+        this.ui.toast(`WAYPOINT SET (${dist}m)`)
+      },
+      onClearCustomWaypoint: () => {
+        this.customWaypoint = null
+        this.ui.toast('WAYPOINT CLEARED')
+      },
+      onToggleFocus: () => this.handleFocusToggle(),
       switchProtagonist: () => this.switchProtagonist(),
       combat: {
         selectSector: (idx, cycle) => {
@@ -549,10 +605,19 @@ export class ViceGame extends ViceSessionBase {
       onToggleStats: () => {
         if (this.mode === 'playing') this.statsOpen = !this.statsOpen
       },
+      onToggleFocus: () => {
+        if (this.mode === 'playing') this.handleFocusToggle()
+      },
+      onOpenMap: () => {
+        if (this.mode === 'playing') this.openMap()
+        else if (this.mode === 'map') this.resume()
+      },
       onRecruit: () => this.recruitCrewOrPartner(false),
       onSkipTaxi: () => {
         if (this.taxiRide) this.handlePhoneSkipRide(this.taxiRide.dest, true)
       },
+      onHorn: () => this.triggerVehicleHorn(),
+      onHeadlights: () => this.toggleVehicleHeadlights(),
     })
     this.ui.setTouchModeLabel(this.touchControls.preference)
 
@@ -574,6 +639,7 @@ export class ViceGame extends ViceSessionBase {
       }
     })
     window.addEventListener('keydown', e => {
+      if (this.isEditableDomTarget(e.target)) return
       if (this.mode !== 'playing') return
       if (this.drawer) {
         if (e.code === 'Escape') { e.preventDefault(); this.closeDrawer(); return }
@@ -592,12 +658,6 @@ export class ViceGame extends ViceSessionBase {
       if (e.code === 'KeyN' && !this.phoneOpen && !this.wheelOpen) {
         e.preventDefault()
         this.openNpcDialogueDrawer()
-        return
-      }
-      if (e.code === 'KeyU' && !this.phoneOpen && !this.wheelOpen) {
-        e.preventDefault()
-        this.focusActive = !this.focusActive && this.focusGauge > 5
-        this.ui.toast(this.focusActive ? 'TACTICAL FOCUS SLOW-MO ENGAGED' : 'FOCUS NORMAL')
         return
       }
       if (this.phoneOpen) {
@@ -623,6 +683,9 @@ export class ViceGame extends ViceSessionBase {
     })
     window.addEventListener('mousedown', e => { if (e.button === 2 && this.mode === 'playing') this.aimingRightMouse = true })
     window.addEventListener('mouseup', e => { if (e.button === 2) this.aimingRightMouse = false })
+    window.addEventListener('pointerdown', () => { this.tryLockLandscapeOrientation() }, { passive: true })
+    window.addEventListener('resize', () => this.checkMandatoryLandscape())
+    window.addEventListener('orientationchange', () => this.checkMandatoryLandscape())
     window.addEventListener('contextmenu', e => { if (this.mode === 'playing') e.preventDefault() })
     window.addEventListener('blur', () => {
       this.aimingRightMouse = false
@@ -631,6 +694,7 @@ export class ViceGame extends ViceSessionBase {
       if (this.mode === 'playing') this.pause()
     })
     window.addEventListener('online', this.onOnline)
+    this.checkMandatoryLandscape()
   }
 
   private handlePhone911(service: 'ambulance' | 'fire' | 'police'): void {
@@ -757,6 +821,7 @@ export class ViceGame extends ViceSessionBase {
     if (this.save.heat) {
       this.heat.restoreFromSave(this.save.heat)
     }
+    this.focusState = createFocusState(this.save.focus ?? 100)
     this.player.setPhysique(this.rpg.muscle, this.rpg.fat)
     const lead: ProtagonistId = this.save.protagonist === 'lucia' ? 'lucia' : 'jason'
     this.save.protagonist = lead
@@ -853,16 +918,28 @@ export class ViceGame extends ViceSessionBase {
     const storeStatus = getStoreStatus(runtime)
     const cooldownSec = getCooldownRemaining(runtime)
 
-    const actions: HudDrawerState['actions'] = spec.items.map(item => {
+    const actions: HudDrawerState['actions'] = []
+    if (this.carriedStoreItem && this.carriedStoreItem.storeId === spec.id) {
+      const carriedPrice = this.discountedStorePrice(this.carriedStoreItem.item.price)
+      actions.push({
+        id: 'checkout:carried',
+        label: `Pay for Carried ${this.carriedStoreItem.item.label} at Caisse`,
+        detail: 'Complete purchase legitimately (+1 Conduct) or exit store to steal it',
+        badge: carriedPrice > 0 ? `$${carriedPrice}` : 'FREE',
+        disabled: carriedPrice > this.save.money,
+      })
+    }
+    for (const item of spec.items) {
+      if (isRetailCarryItem(item)) continue
       const price = item.price > 0 ? Math.max(1, Math.round(item.price * discountMult)) : 0
-      return {
+      actions.push({
         id: `buy:${item.id}`,
         label: item.label,
         detail: item.detail,
         badge: price > 0 ? `$${price}` : 'FREE',
         disabled: price > this.save.money,
-      }
-    })
+      })
+    }
     if (!runtime.registerRobbed && cooldownSec <= 0) {
       actions.push({
         id: 'holdup:start',
@@ -888,12 +965,15 @@ export class ViceGame extends ViceSessionBase {
           ? 'ALARM LOCKED'
           : 'OPEN'
     const perkLabel = turfBenefits.storeDiscountPct > 0 ? ` · CREW -${turfBenefits.storeDiscountPct}%` : ''
+    const hasShelfGoods = spec.items.some(isRetailCarryItem)
 
     this.drawer = {
       kind: 'store',
       title: spec.name.toUpperCase(),
       subtitle: `${STORE_CATEGORY_LABELS[spec.category]} · ${statusLabel}${perkLabel}`,
-      hint: 'CLICK OR PRESS [1–6] · [ESC] CLOSE · SHOOT RED CCTV TO KILL SILENT ALARM',
+      hint: hasShelfGoods
+        ? 'GRAB GOODS FROM AISLE SHELVES [E], THEN PAY AT CAISSE OR WALK OUT TO STEAL · [1–6] SERVICES · [ESC] CLOSE'
+        : 'CLICK OR PRESS [1–6] · [ESC] CLOSE · SHOOT RED CCTV TO KILL SILENT ALARM',
       actions,
     }
   }
@@ -1058,6 +1138,11 @@ export class ViceGame extends ViceSessionBase {
       this.persist()
       return
     }
+    if (actionId === 'checkout:carried' && this.carriedStoreItem && this.carriedStoreItem.storeId === spec.id) {
+      this.completeCarriedCheckout(spec.id)
+      this.openStoreDrawer(spec.id)
+      return
+    }
     if (actionId.startsWith('buy:')) {
       const itemId = actionId.slice(4)
       const item = spec.items.find(i => i.id === itemId)
@@ -1066,9 +1151,123 @@ export class ViceGame extends ViceSessionBase {
     }
   }
 
+  private completeCarriedCheckout(storeId: string): boolean {
+    if (!this.carriedStoreItem || this.carriedStoreItem.storeId !== storeId) return false
+    const finalPrice = this.discountedStorePrice(this.carriedStoreItem.item.price)
+    const discountedItem = { ...this.carriedStoreItem.item, price: finalPrice }
+    const res = resolveCounterCheckout({ ...this.carriedStoreItem, item: discountedItem }, storeId, this.save.money)
+    if (res.status === 'insufficient_funds') {
+      this.ui.toast(`Need $${res.price} at CAISSE — walk outside to shoplift!`)
+      return false
+    }
+    if (res.status !== 'paid' || !res.item) return false
+    this.save.money = res.nextMoney
+    this.save.conductScore = THREE.MathUtils.clamp((this.save.conductScore ?? 0) + 1, -100, 100)
+    this.applyStoreItemEffect(res.item)
+    this.carriedStoreItem = null
+    this.audio.phoneTone('beep')
+    this.persist()
+    return true
+  }
+
+  private applyStoreItemEffect(item: StoreMenuItem): boolean {
+    const act = item.action
+    if (act.type === 'heal') {
+      this.save.health = Math.min(100, this.save.health + act.hp)
+      this.rpg.eatMeal(act.hunger)
+      if (act.focus) grantFocusBonus(this.focusState, act.focus)
+      if (act.stamina) { this.rpg.stamina = 100; this.rpg.exhausted = false }
+      this.audio.phoneTone('hotdog')
+      this.ui.toast(`${item.label}: +${act.hp} HP & +${act.hunger} HUNGER`)
+      return true
+    }
+    if (act.type === 'armor') {
+      this.playerArmor = Math.min(100, Math.max(this.playerArmor, act.amount))
+      this.audio.reload()
+      this.ui.toast(`${item.label}: ${Math.round(this.playerArmor)} BODY ARMOR`)
+      return true
+    }
+    if (act.type === 'ammo') {
+      this.arsenal.addAmmo(act.category, act.amount)
+      this.arsenal.addAmmo('handgun', 60)
+      this.audio.reload()
+      this.ui.toast(`RESTOCKED ${item.label}`)
+      return true
+    }
+    if (act.type === 'weapon') {
+      const equipped = this.arsenal.selectWeapon(act.weaponId)
+      this.equipWeaponSpec(equipped, `EQUIPPED ${item.label.toUpperCase()}`)
+      this.audio.reload()
+      return true
+    }
+    if (act.type === 'attachment') {
+      this.toggleWeaponAttachment(act.attachmentId)
+      return true
+    }
+    if (act.type === 'mask') {
+      this.toggleBandanaMask(false)
+      return true
+    }
+    if (act.type === 'outfit') {
+      const { outfit } = this.swapDisguiseOutfit()
+      if (item.id === 'gift-watch') {
+        this.save.partnerBond = Math.min(100, (this.save.partnerBond ?? 32) + 10)
+      }
+      this.ui.toast(`EQUIPPED ${outfit.label.toUpperCase()} — OUTFIT APB CLEARED`)
+      return true
+    }
+    if (act.type === 'hair') {
+      this.save.hairstyle = act.style
+      this.player.setProtagonistAppearance(this.save.protagonist === 'lucia' ? 'lucia' : 'jason', act.style)
+      this.ui.toast(`HAIRCUT: ${act.style.toUpperCase()}`)
+      return true
+    }
+    if (act.type === 'tattoo') {
+      const tats = new Set(this.save.tattoos ?? [])
+      tats.add(act.label)
+      this.save.tattoos = [...tats]
+      this.rpg.respect = Math.min(100, this.rpg.respect + 4)
+      this.ui.toast(`NEW INK: ${act.label} (+HOLDUP INTIMIDATION & RESPECT)`)
+      return true
+    }
+    if (act.type === 'gym') {
+      const gain = this.rpg.recordGymRep(act.kind)
+      this.player.setPhysique(this.rpg.muscle, this.rpg.fat)
+      this.audio.gymRep()
+      this.ui.toast(`GYM: +${gain.muscleGain} MUSCLE · +${gain.staminaGain} STAMINA`)
+      return true
+    }
+    if (act.type === 'respray' || act.type === 'strip_tracker' || act.type === 'claim_personal' || act.type === 'refuel') {
+      const target = this.vehicles.active ?? this.vehicles.nearest(this.player.root.position, 14) ?? this.vehicles.getPersonalVehicle()
+      if (!target) {
+        this.ui.toast('Park a vehicle nearby to service it')
+        return false
+      }
+      if (act.type === 'respray') {
+        const info = this.vehicles.respray(target)
+        this.heat.onVehicleChanged(target)
+        this.audio.phoneTone('respray')
+        this.ui.toast(`RESPRAYED & NEW PLATE [${info.plateNumber}]`)
+      } else if (act.type === 'strip_tracker') {
+        this.vehicles.stripTracker(target)
+        this.audio.phoneTone('respray')
+        this.ui.toast(`GPS TRACKER STRIPPED FROM ${target.name.toUpperCase()}!`)
+      } else if (act.type === 'claim_personal') {
+        this.vehicles.setPersonalVehicle(target)
+        this.audio.phoneTone('beep')
+        this.ui.toast(`${target.name.toUpperCase()} REGISTERED AS PERSONAL VEHICLE!`)
+      } else {
+        this.vehicles.refuel(target)
+        this.audio.phoneTone('beep')
+        this.ui.toast(`${target.name.toUpperCase()} REFUELED / CHARGED TO 100%`)
+      }
+      return true
+    }
+    return true
+  }
+
   private purchaseStoreItem(storeName: string, item: StoreMenuItem): void {
-    const discountPct = this.turf.getAlliedBenefits().storeDiscountPct
-    const finalPrice = item.price > 0 ? Math.max(1, Math.round(item.price * (1 - discountPct / 100))) : 0
+    const finalPrice = this.discountedStorePrice(item.price)
     if (finalPrice > this.save.money) {
       this.ui.toast(`${storeName}: Need $${finalPrice}`)
       return
@@ -1096,82 +1295,53 @@ export class ViceGame extends ViceSessionBase {
 
     this.save.money -= finalPrice
     this.save.conductScore = THREE.MathUtils.clamp((this.save.conductScore ?? 0) + 1, -100, 100)
-    if (act.type === 'heal') {
-      this.save.health = Math.min(100, this.save.health + act.hp)
-      this.rpg.eatMeal(act.hunger)
-      if (act.focus) this.focusGauge = Math.min(100, this.focusGauge + act.focus)
-      if (act.stamina) { this.rpg.stamina = 100; this.rpg.exhausted = false }
-      this.audio.phoneTone('hotdog')
-      this.ui.toast(`${item.label}: +${act.hp} HP & +${act.hunger} HUNGER`)
-    } else if (act.type === 'armor') {
-      this.playerArmor = Math.min(100, Math.max(this.playerArmor, act.amount))
-      this.audio.reload()
-      this.ui.toast(`${item.label}: ${Math.round(this.playerArmor)} BODY ARMOR`)
-    } else if (act.type === 'ammo') {
-      this.arsenal.addAmmo(act.category, act.amount)
-      this.arsenal.addAmmo('handgun', 60)
-      this.audio.reload()
-      this.ui.toast(`RESTOCKED ${item.label}`)
-    } else if (act.type === 'weapon') {
-      const equipped = this.arsenal.selectWeapon(act.weaponId)
-      this.equipWeaponSpec(equipped, `EQUIPPED ${item.label.toUpperCase()}`)
-      this.audio.reload()
-    } else if (act.type === 'attachment') {
-      this.toggleWeaponAttachment(act.attachmentId)
-    } else if (act.type === 'mask') {
-      this.toggleBandanaMask(false)
-    } else if (act.type === 'outfit') {
-      const { outfit } = this.swapDisguiseOutfit()
-      if (item.id === 'gift-watch') {
-        this.save.partnerBond = Math.min(100, (this.save.partnerBond ?? 32) + 10)
-      }
-      this.ui.toast(`EQUIPPED ${outfit.label.toUpperCase()} — OUTFIT APB CLEARED`)
-    } else if (act.type === 'hair') {
-      this.save.hairstyle = act.style
-      this.player.setProtagonistAppearance(this.save.protagonist === 'lucia' ? 'lucia' : 'jason', act.style)
-      this.ui.toast(`HAIRCUT: ${act.style.toUpperCase()}`)
-    } else if (act.type === 'tattoo') {
-      const tats = new Set(this.save.tattoos ?? [])
-      tats.add(act.label)
-      this.save.tattoos = [...tats]
-      this.rpg.respect = Math.min(100, this.rpg.respect + 4)
-      this.ui.toast(`NEW INK: ${act.label} (+HOLDP INTIMIDATION & RESPECT)`)
-    } else if (act.type === 'gym') {
-      const gain = this.rpg.recordGymRep(act.kind)
-      this.player.setPhysique(this.rpg.muscle, this.rpg.fat)
-      this.audio.gymRep()
-      this.ui.toast(`GYM: +${gain.muscleGain} MUSCLE · +${gain.staminaGain} STAMINA`)
-    } else if (act.type === 'respray' || act.type === 'strip_tracker' || act.type === 'claim_personal' || act.type === 'refuel') {
-      const target = this.vehicles.active ?? this.vehicles.nearest(this.player.root.position, 14) ?? this.vehicles.getPersonalVehicle()
-      if (!target) {
-        this.ui.toast('Park a vehicle nearby to service it')
-        this.save.money += finalPrice
-        return
-      }
-      if (act.type === 'respray') {
-        const info = this.vehicles.respray(target)
-        this.heat.onVehicleChanged(target)
-        this.audio.phoneTone('respray')
-        this.ui.toast(`RESPRAYED & NEW PLATE [${info.plateNumber}]`)
-      } else if (act.type === 'strip_tracker') {
-        this.vehicles.stripTracker(target)
-        this.audio.phoneTone('respray')
-        this.ui.toast(`GPS TRACKER STRIPPED FROM ${target.name.toUpperCase()}!`)
-      } else if (act.type === 'claim_personal') {
-        this.vehicles.setPersonalVehicle(target)
-        this.audio.phoneTone('beep')
-        this.ui.toast(`${target.name.toUpperCase()} REGISTERED AS PERSONAL VEHICLE!`)
-      } else {
-        this.vehicles.refuel(target)
-        this.audio.phoneTone('beep')
-        this.ui.toast(`${target.name.toUpperCase()} REFUELED / CHARGED TO 100%`)
-      }
+    if (!this.applyStoreItemEffect(item)) {
+      this.save.money += finalPrice
+      return
     }
     this.persist()
   }
 
+  private triggerVehicleHorn(): void {
+    const active = this.vehicles.active
+    if (!active) return
+    const res = this.vehicles.triggerHornOrSiren(active)
+    if (!res.active && res.isSiren) {
+      this.ui.toast('POLICE SIREN OFF')
+      return
+    }
+    this.audio.carHorn(res.isSiren)
+    if (res.isSiren) {
+      this.ui.toast('POLICE SIREN ACTIVE')
+    }
+  }
+
+  private toggleVehicleHeadlights(): void {
+    const active = this.vehicles.active
+    if (!active) return
+    const on = this.vehicles.toggleHeadlights(active)
+    this.audio.phoneTone('beep')
+    this.ui.toast(`HEADLIGHTS ${on ? 'ON' : 'OFF'}`)
+  }
+
   get wanted(): number {
     return this.heat.wanted
+  }
+
+  /** Configure police dispatch latency (seconds between 911 alert and patrol arrival) across HeatSystem and CityLife. */
+  setDispatchLatency(standardSeconds: number, highHeatSeconds?: number): void {
+    const std = THREE.MathUtils.clamp(standardSeconds, 0, 15)
+    const high = highHeatSeconds !== undefined
+      ? THREE.MathUtils.clamp(highHeatSeconds, 0, 15)
+      : THREE.MathUtils.clamp(Math.min(std, std * 0.78), 0, 15)
+    CONFIG.police.dispatchLatencySeconds = std
+    CONFIG.police.highHeatDispatchLatencySeconds = high
+    this.heat.setDispatchLatency(std, high)
+    this.life.setDispatchLatency(std, high)
+  }
+
+  getDispatchEta(): number {
+    return Math.max(this.heat.getDispatchEta(), this.life.getDispatchEta())
   }
 
   private async toggleAuth(): Promise<void> {
@@ -1210,7 +1380,9 @@ export class ViceGame extends ViceSessionBase {
         this.ui.toast(`Cloud save created for ${label}`)
       }
     } catch (error) {
-      console.error(error)
+      if (!isTransientFirestoreError(error)) {
+        console.warn('Cloud save sync deferred:', error)
+      }
     }
   }
 
@@ -1236,6 +1408,109 @@ export class ViceGame extends ViceSessionBase {
     }
   }
 
+  private isEditableDomTarget(target: EventTarget | null): boolean {
+    if (!target || typeof target !== 'object') return false
+    const el = target as HTMLElement
+    if (el.isContentEditable) return true
+    if (typeof el.tagName === 'string' && /^(INPUT|TEXTAREA|SELECT)$/i.test(el.tagName)) return true
+    return typeof el.matches === 'function' && el.matches('input, textarea, select, [contenteditable], [contenteditable="true"]')
+  }
+
+  private handleFocusToggle(): void {
+    const prev = this.focusState.active
+    const engaged = toggleFocus(this.focusState)
+    if (engaged) {
+      this.ui.toast('FOCUS SLOW-MO ENGAGED')
+    } else if (prev) {
+      this.ui.toast('FOCUS NORMAL')
+    } else if (this.focusState.cooldownTimer > 0) {
+      this.ui.toast(`FOCUS RECHARGING (${this.focusState.cooldownTimer.toFixed(1)}S)`)
+    } else {
+      this.ui.toast('FOCUS TOO LOW')
+    }
+  }
+
+  private tryLockLandscapeOrientation(): void {
+    if (this.orientationLockAttempted) return
+    if (!this.touchControls.active && !this.input.isTouchDevice) return
+    this.orientationLockAttempted = true
+    const orient = (screen as Screen & { orientation?: { lock?: (mode: string) => Promise<void> } }).orientation
+    orient?.lock?.('landscape')?.catch(() => {})
+  }
+
+  private checkMandatoryLandscape(): void {
+    const mobileTouch = this.touchControls.active || this.input.isTouchDevice
+    const blocked = mobileTouch && window.innerHeight > window.innerWidth
+    if (blocked && !this.portraitBlocked) {
+      this.touchControls.releaseAll()
+    }
+    this.portraitBlocked = blocked
+    this.ui.setRotateBlocked(blocked)
+  }
+
+  private clearMissionTargets(): void {
+    for (const t of this.missionTargets) {
+      this.world.scene.remove(t.mesh)
+    }
+    this.missionTargets = []
+  }
+
+  private spawnMissionTargets(spec: ContractSpec): void {
+    this.clearMissionTargets()
+    const count = spec.eliminationCount ?? 4
+    const [cx, cz] = spec.points[1] ?? spec.startPoint
+    const torsoMat = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.72 })
+    const headMat = new THREE.MeshStandardMaterial({ color: '#eab38f', roughness: 0.7 })
+    const ringMat = new THREE.MeshBasicMaterial({ color: '#fbbf24' })
+    for (let i = 0; i < count; i += 1) {
+      const ang = (i / count) * Math.PI * 2 + 0.4
+      const rad = 7 + (i % 2) * 4.5
+      const g = new THREE.Group()
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.15, 0.38), torsoMat)
+      body.position.y = 0.95
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.36, 0.36), headMat)
+      head.position.y = 1.72
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.05, 6, 18), ringMat)
+      ring.rotation.x = Math.PI / 2
+      ring.position.y = 0.08
+      g.add(body, head, ring)
+      g.position.set(cx + Math.cos(ang) * rad, 0, cz + Math.sin(ang) * rad)
+      this.world.scene.add(g)
+      this.missionTargets.push({
+        mesh: g,
+        hp: 95,
+        maxHp: 95,
+        fireCooldown: 1.2 + i * 0.35,
+        alive: true,
+      })
+    }
+  }
+
+  private damageMissionTargetsRay(origin: THREE.Vector3, dir: THREE.Vector3, range: number, damage: number): { hit: boolean; killed: boolean } {
+    let hit = false
+    let killed = false
+    const toTarget = new THREE.Vector3()
+    for (const t of this.missionTargets) {
+      if (!t.alive) continue
+      const center = new THREE.Vector3(t.mesh.position.x, 1.15, t.mesh.position.z)
+      toTarget.subVectors(center, origin)
+      const proj = toTarget.dot(dir)
+      if (proj < 0 || proj > range) continue
+      const perpSq = toTarget.lengthSq() - proj * proj
+      if (perpSq <= 0.75 * 0.75) {
+        t.hp -= damage
+        hit = true
+        if (t.hp <= 0) {
+          t.alive = false
+          killed = true
+          this.world.scene.remove(t.mesh)
+        }
+        break
+      }
+    }
+    return { hit, killed }
+  }
+
   persist(syncCloud = true): void {
     const state = this.capturePlayerState()
     this.save.position = state.position
@@ -1244,6 +1519,7 @@ export class ViceGame extends ViceSessionBase {
     this.save.rpgStats = state.rpgStats
     this.save.weaponArsenal = state.weaponArsenal
     this.save.capturedTurfs = state.capturedTurfs
+    this.save.focus = Math.round(this.focusState.focus)
     this.lastSavedPos.copy(this.player.root.position)
     this.lastSavedWanted = this.heat.wanted
     this.lastSavedWeapon = this.arsenal.equippedId
@@ -1264,18 +1540,20 @@ export class ViceGame extends ViceSessionBase {
     this.phoneOpen = false
     this.mode = 'playing'
     this.ui.showGame()
+    this.checkMandatoryLandscape()
     if (this.input.isTouchDevice) {
       this.ui.toast('VICE BAY READY — LEFT STICK MOVE · DRAG RIGHT TO LOOK')
     } else if (this.input.padConnected) {
       this.ui.toast('CONTROLLER READY — L-STICK MOVE · RT FIRE · LT AIM · Y CAR/USE · RB WHEEL')
     } else {
-      this.ui.toast('VICE BAY READY — CLICK VIEW TO AIM · TAB WHEEL · P / ↑ PHONE')
+      this.ui.toast('VICE BAY READY — CLICK VIEW TO AIM · TAB WHEEL · M MAP · CAPS/U FOCUS')
     }
   }
 
   start(): void {
     tuning.activate('run')
     this.audio.unlock()
+    this.tryLockLandscapeOrientation()
     if (!this.save.seenIntro) {
       this.save.seenIntro = true
       this.persist()
@@ -1283,7 +1561,8 @@ export class ViceGame extends ViceSessionBase {
       return
     }
     this.mode = 'playing'; this.ui.showGame(); this.input.lockPointer()
-    this.ui.toast('Vice Bay is yours. Hold TAB / RB for Weapon Wheel or press J for Stats.')
+    this.checkMandatoryLandscape()
+    this.ui.toast('Vice Bay is yours. Press M for Map, CAPS/U for Focus, TAB for Wheel.')
   }
 
   playOpeningCutscene(): void {
@@ -1368,16 +1647,18 @@ export class ViceGame extends ViceSessionBase {
   }
 
   private startMission(id: string): void {
+    this.clearMissionTargets()
     const title = this.missions.start(id)
     if (!title) return
     this.board.begin(!tuning.unranked)
     this.objectiveBeacon.visible = false
-    if (id === 'intro' || id === 'race' || id === 'delivery' || id === 'stunt') {
-      this.startCutscene(id, undefined, this.missions.objective, title)
-      return
+    const spec = this.missions.getSpec()
+    if (spec?.startWanted) {
+      this.reportCrime(this.player.root.position, spec.startWanted, { immediate: true, escalateIfEqual: true })
     }
     if (this.mode !== 'playing') this.resume()
-    playMissionCard(title); this.ui.toast(this.missions.objective)
+    playMissionCard(title)
+    this.ui.toast(this.missions.objective)
   }
 
   private reportCrime(origin: THREE.Vector3, severity: number, options: { immediate?: boolean; escalateIfEqual?: boolean; toast?: string } = {}): void {
@@ -1448,10 +1729,24 @@ export class ViceGame extends ViceSessionBase {
     }
     const lifeExp = this.life.explode(pos, proj.radius, proj.damage)
     const turfExp = this.turf.explode(pos, proj.radius, proj.damage)
+    let targetHit = false
+    for (const t of this.missionTargets) {
+      if (!t.alive) continue
+      const d = t.mesh.position.distanceTo(pos)
+      if (d <= proj.radius) {
+        t.hp -= proj.damage * Math.max(0.25, 1 - d / proj.radius)
+        targetHit = true
+        if (t.hp <= 0) {
+          t.alive = false
+          this.world.scene.remove(t.mesh)
+          grantFocusBonus(this.focusState, 12)
+        }
+      }
+    }
     this.props.impact(pos, 18)
     this.input.padRumble(0.95, 220)
     this.handleTurfZoneEvents(turfExp.warStarted, turfExp.capturedZone)
-    if (lifeExp.copsDown > 0 || lifeExp.peopleHit > 0 || turfExp.kills > 0) {
+    if (lifeExp.copsDown > 0 || lifeExp.peopleHit > 0 || turfExp.kills > 0 || targetHit) {
       this.ui.triggerHitmarker('critical')
       this.audio.hitmarker('critical')
     }
@@ -1483,12 +1778,13 @@ export class ViceGame extends ViceSessionBase {
     this.weaponHotTimer = isBrawl ? 1.1 : 2.6
 
     const start = this.player.root.position.clone().add(new THREE.Vector3(0, 1.62, 0))
-    const aimPitch = THREE.MathUtils.clamp(-this.pitch * 0.45, -0.35, 0.35)
-    const baseDir = new THREE.Vector3(
-      -Math.sin(this.yaw) * Math.cos(aimPitch),
-      Math.sin(aimPitch),
-      -Math.cos(this.yaw) * Math.cos(aimPitch),
-    ).normalize()
+    const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize()
+    const maxAimRange = Math.max(24, spec.range + 18)
+    const worldDist = worldRayDistance(this.camera.position, camDir, this.world.colliders, maxAimRange)
+    const lifeDist = this.life.raycastTargetDistance(this.camera.position, camDir, maxAimRange)
+    const aimDist = Math.max(4.5, Math.min(worldDist, lifeDist))
+    const aimTarget = this.camera.position.clone().addScaledVector(camDir, aimDist)
+    const baseDir = aimTarget.sub(start).normalize()
 
     if (isBrawl) {
       const wasBlocking = this.aimingRightMouse || this.input.held('aim')
@@ -1572,6 +1868,7 @@ export class ViceGame extends ViceSessionBase {
       const range = worldRayDistance(start, dir, this.world.colliders, spec.range)
       const lifeHit = this.life.shootBallistic(start, dir, range, spec.damage * dmgBoost, spec.armorPenetration, i === 0 ? noiseRadius : 0)
       const turfHit = this.turf.shootBallistic(start, dir, range, spec.damage * dmgBoost, spec.armorPenetration)
+      const targetHit = this.damageMissionTargetsRay(start, dir, range, spec.damage * dmgBoost)
       const storeHit = this.storeWorld.shootTarget(start, dir, range)
       const propHit = this.props.shoot(start, dir, range)
 
@@ -1587,7 +1884,7 @@ export class ViceGame extends ViceSessionBase {
         this.reportCrime(storeHit.smashedCaseStore.worldCenter, 2, { immediate: true })
       }
 
-      const hit = lifeHit.hit || turfHit.hit || propHit || Boolean(storeHit.hitCctv || storeHit.smashedCaseStore)
+      const hit = lifeHit.hit || turfHit.hit || targetHit.hit || propHit || Boolean(storeHit.hitCctv || storeHit.smashedCaseStore)
       if (lifeHit.hit) {
         anyPersonHit = true
         if (lifeHit.hitType === 'cop') hitCop = true
@@ -1603,8 +1900,18 @@ export class ViceGame extends ViceSessionBase {
         if (turfHit.warStarted) warStarted = turfHit.warStarted
         if (turfHit.capturedZone) capturedZone = turfHit.capturedZone
       }
+      if (targetHit.hit) {
+        anyPersonHit = true
+        if (targetHit.killed) {
+          anyKilled = true
+          hitCritical = true
+        }
+      }
 
       const end = start.clone().addScaledVector(dir, Math.min(range, hit ? 30 : Math.min(60, spec.range)))
+      if (hit || range < spec.range) {
+        this.life.emitBurst(end, '#ffe08a', 5)
+      }
       const line = new THREE.Line(
         new THREE.BufferGeometry().setFromPoints([start, end]),
         new THREE.LineBasicMaterial({ color: suppressed ? 0x9fe4ff : 0xffe4a4, transparent: true, opacity: suppressed ? .45 : .88 }),
@@ -1619,6 +1926,7 @@ export class ViceGame extends ViceSessionBase {
       this.audio.hitmarker(hmKind === 'nonlethal' ? 'normal' : hmKind)
       if (anyKilled) {
         this.save.conductScore = THREE.MathUtils.clamp((this.save.conductScore ?? 0) - 4, -100, 100)
+        grantFocusBonus(this.focusState, 12)
       }
       const promo = this.rpg.recordWeaponHit(hitCritical, anyKilled)
       if (promo.tierPromoted) {
@@ -1703,6 +2011,8 @@ export class ViceGame extends ViceSessionBase {
           damageState: nearest.health > 82 ? 'Intact' : nearest.health > 45 ? 'Dented' : 'Wrecked',
         }, policeSee)
         this.ui.toast(`Driving ${nearest.name} [${nearest.plateNumber}] — CLEAN PLATES`)
+      } else if (nearest.isPersonal) {
+        this.ui.toast(`Driving Personal ${nearest.name} [${nearest.plateNumber}]`)
       } else {
         this.ui.toast(`Driving ${nearest.name} — WAIT 1.5s FOR SEATBELT`)
         this.reportCrime(this.player.root.position, 1, { toast: 'WITNESS SPOTTED VEHICLE THEFT — STOP THE 911 CALL!' })
@@ -1770,7 +2080,19 @@ export class ViceGame extends ViceSessionBase {
       return true
     }
     if (!active && near.storeWorld) {
-      this.openStoreDrawer(near.storeWorld.store.spec.id)
+      const sw = near.storeWorld
+      if (this.carriedStoreItem && sw.nearCounter && sw.store.spec.id === this.carriedStoreItem.storeId) {
+        this.completeCarriedCheckout(sw.store.spec.id)
+        return true
+      }
+      if (sw.nearShelfSlot) {
+        const picked = grabShelfItem(this.carriedStoreItem, sw.store.spec, sw.nearShelfSlot.item)
+        this.carriedStoreItem = picked.carried
+        this.audio.phoneTone('beep')
+        this.ui.toast(`CARRYING ${picked.carried.item.label.toUpperCase()} — PAY AT CAISSE [E] OR WALK OUT TO STEAL`)
+        return true
+      }
+      this.openStoreDrawer(sw.store.spec.id)
       return true
     }
     if (near.gym) {
@@ -1847,9 +2169,19 @@ export class ViceGame extends ViceSessionBase {
       return
     }
 
+    this.checkMandatoryLandscape()
+    if (this.portraitBlocked) {
+      this.input.takeLook()
+      this.input.consume('map'); this.input.consume('pause'); this.input.consume('focus'); this.input.consume('shoot')
+      return
+    }
+
     if (this.input.consume('pause') && performance.now() - this.lockLostAt > 300) {
       if (this.mode === 'playing') this.pause()
-      else if (this.mode === 'pause' || this.mode === 'map') this.resume()
+      else if (this.mode === 'pause' || this.mode === 'map') {
+        this.input.consume('back')
+        this.resume()
+      }
     }
     if (this.mode !== 'playing') {
       if (this.input.menuNav.y !== 0) this.ui.navigateMenu(this.input.menuNav.y)
@@ -1863,7 +2195,7 @@ export class ViceGame extends ViceSessionBase {
     if (this.input.consume('weather') && this.mode === 'playing') this.cycleWeather()
     const look = this.input.takeLook()
 
-    // 25% Tactical Slow-Mo Weapon Wheel or 38% Combat Focus Slow-Mo
+    // 25% Tactical Slow-Mo Weapon Wheel or Focus Slow-Mo
     const wantWheel = this.mode === 'playing' && (this.wheelPinned || this.input.held('wheel'))
     if (wantWheel !== this.wheelOpen) {
       this.wheelOpen = wantWheel
@@ -1886,18 +2218,27 @@ export class ViceGame extends ViceSessionBase {
       }
     }
 
-    if (this.focusActive && this.mode === 'playing' && !this.wheelOpen) {
-      this.focusGauge = Math.max(0, this.focusGauge - dt * 24)
-      if (this.focusGauge <= 0) this.focusActive = false
+    if (this.mode === 'playing' && !this.phoneOpen && !this.wheelOpen && !this.drawer && this.input.consume('focus')) {
+      this.handleFocusToggle()
     } else {
-      this.focusGauge = Math.min(100, this.focusGauge + dt * 11)
+      this.input.consume('focus')
     }
 
-    const simDt = this.wheelOpen ? dt * 0.25 : this.focusActive ? dt * 0.38 : dt
+    const activePreFocus = this.vehicles.active
+    const preAiming = this.mode === 'playing' && !activePreFocus && !this.taxiRide && !this.wheelOpen && !this.phoneOpen && (this.aimingRightMouse || this.input.held('aim'))
+    const focusStep = stepFocus(this.focusState, dt, {
+      paused: this.mode !== 'playing',
+      wheelOpen: this.wheelOpen,
+      contextualAimSlow: preAiming && this.arsenal.current.category === 'precision',
+    })
+    if (focusStep.depletedNow) {
+      this.ui.toast('FOCUS DEPLETED — RECHARGING')
+    }
+
+    const simDt = dt * focusStep.timeScale
     this.shotCooldown = Math.max(0, this.shotCooldown - simDt)
     this.weaponHotTimer = Math.max(0, this.weaponHotTimer - simDt)
     this.fuelNoticeCooldown = Math.max(0, this.fuelNoticeCooldown - simDt)
-
     this.crankSoundCooldown = Math.max(0, this.crankSoundCooldown - simDt)
 
     if (this.mode === 'playing') {
@@ -1959,6 +2300,12 @@ export class ViceGame extends ViceSessionBase {
       if (this.input.consume('vehicle')) {
         this.toggleVehicle()
       }
+      if (this.input.consume('horn')) {
+        this.triggerVehicleHorn()
+      }
+      if (this.input.consume('headlights')) {
+        this.toggleVehicleHeadlights()
+      }
 
       if (this.input.consume('reload')) {
         if (this.arsenal.startReload(this.rpg.weaponSkill)) {
@@ -2014,14 +2361,21 @@ export class ViceGame extends ViceSessionBase {
           const ramp = this.world.ramps.find(item => Math.hypot(active.root.position.x - item.position.x, active.root.position.z - item.position.z) < 5.5)
           if (ramp) { active.root.position.y = Math.max(active.root.position.y, .24); active.velocity.y = Math.min(9.5, 4.2 + Math.abs(active.speed) * .13); this.rampCooldown = 2; this.ui.toast('STUNT JUMP') }
         }
+        this.vehicles.setAmbientNightMode(
+          this.save.weather === 'night' || this.save.weather === 'sunset' || this.save.weather === 'rain' || this.save.weather === 'storm',
+        )
         const trigThrottle = this.input.triggers.right - this.input.triggers.left
         const driveThrottle = Math.abs(this.input.move.y) > 0.08 ? this.input.move.y : trigThrottle
         this.vehicles.update(
           simDt,
-          { throttle: driveThrottle, steer: this.input.move.x, handbrake: this.input.held('jump') },
+          { throttle: driveThrottle, steer: this.input.move.x, handbrake: this.input.held('jump'), boost: this.input.held('sprint') },
           (x, z) => this.world.surfaceAt(x, z),
           this.rpg.drivingHandlingBonus,
         )
+        if (active.boostActive && !this.prevBoostActive) {
+          this.audio.nitroBoost()
+        }
+        this.prevBoostActive = Boolean(active.boostActive)
         const rx = this.vehicles.consumeCollisionReaction()
         if (rx.crashedHard || rx.ejectThroughWindshield || rx.glassShattered || rx.suspensionBottomed) {
           if (rx.crashedHard || rx.glassShattered) {
@@ -2101,6 +2455,7 @@ export class ViceGame extends ViceSessionBase {
           }
         }
       } else {
+        this.prevBoostActive = false
         swimming = this.world.surfaceAt(this.player.root.position.x, this.player.root.position.z) === 'water'
         const previous = this.player.root.position.clone()
         const supportY = swimming ? 0 : supportHeightAt(previous.x, previous.z, previous.y, this.world.colliders, this.world.ramps, 0)
@@ -2123,6 +2478,50 @@ export class ViceGame extends ViceSessionBase {
             this.ui.toast('WITNESS INTIMIDATED — 911 CALL CANCELLED')
           }
         }
+      }
+
+      const lootDrop = this.life.collectNearestLoot(this.player.root.position, 2.2)
+      if (lootDrop.cash > 0 || lootDrop.ammo > 0) {
+        if (lootDrop.cash > 0) this.save.money += lootDrop.cash
+        if (lootDrop.ammo > 0) this.arsenal.addAmmo('handgun', lootDrop.ammo)
+        this.audio.phoneTone('beep')
+        const parts: string[] = []
+        if (lootDrop.cash > 0) parts.push(`+$${lootDrop.cash}`)
+        if (lootDrop.ammo > 0) parts.push(`+${lootDrop.ammo} AMMO`)
+        this.ui.toast(`PICKUP: ${parts.join(' · ')}`)
+        this.persist(false)
+      }
+
+      const insideAnyStore = this.storeWorld.states.some(st => isPointInsideStore(st, this.player.root.position))
+      if (this.carriedStoreItem) {
+        const threshold = this.life.notifyStoreThresholdCrossing(this.player.root.position, {
+          wasInsideStore: this.wasInsideAnyStore,
+          isInsideStore: insideAnyStore,
+          carriedItemLabel: this.carriedStoreItem.item.label,
+          observation: this.currentWitnessObservation(),
+        })
+        const theft = resolveExitTheft(this.carriedStoreItem, insideAnyStore)
+        if (theft.stolen && theft.item) {
+          this.applyStoreItemEffect(theft.item)
+          this.save.conductScore = THREE.MathUtils.clamp((this.save.conductScore ?? 0) - 6, -100, 100)
+          const storeRuntime = this.storeWorld.states.find(st => st.spec.id === theft.storeId)
+          if (storeRuntime) {
+            storeRuntime.alarmTriggered = true
+            this.storeWorld.startHoldup(storeRuntime)
+          }
+          this.audio.dispatchAlert()
+          if (!threshold.triggered) {
+            this.reportCrime(this.player.root.position, storeRuntime?.spec.hasSilentAlarm ? 2 : 1, { immediate: true })
+          }
+          this.ui.toast(`SHOPLIFTED ${theft.item.label.toUpperCase()} FROM ${theft.storeName?.toUpperCase() ?? 'STORE'}!`)
+          this.carriedStoreItem = null
+          this.persist()
+        }
+      }
+      this.wasInsideAnyStore = insideAnyStore
+
+      if (active && this.input.held('jump') && Math.abs(active.speed) > 10) {
+        grantFocusBonus(this.focusState, simDt * 4)
       }
 
       const bondBonuses = bondBonusMultipliers(this.save.partnerBond ?? 32)
@@ -2231,15 +2630,73 @@ export class ViceGame extends ViceSessionBase {
         }
       }
 
+      // Update elimination mission targets AI
+      let targetDamagePlayer = 0
+      for (const t of this.missionTargets) {
+        if (!t.alive) continue
+        const dx = this.player.root.position.x - t.mesh.position.x
+        const dz = this.player.root.position.z - t.mesh.position.z
+        const dist = Math.hypot(dx, dz)
+        t.mesh.rotation.y = Math.atan2(dx, dz)
+        if (dist > 7 && dist < 42) {
+          t.mesh.position.x += (dx / dist) * 3.1 * simDt
+          t.mesh.position.z += (dz / dist) * 3.1 * simDt
+        }
+        t.fireCooldown -= simDt
+        if (dist < 32 && t.fireCooldown <= 0) {
+          t.fireCooldown = 1.35 + Math.random() * 0.65
+          this.audio.shootWeapon('pistol', false)
+          if (dist < 22) targetDamagePlayer += 8
+        }
+      }
+      const aliveTargets = this.missionTargets.filter(t => t.alive).length
+
       const stuntJump = !!active && active.type !== 'boat' && active.type !== 'helicopter' && active.root.position.y > .1 && active.velocity.y > 0
-      const result = this.missions.update(simDt, this.player.root.position, !!active, active?.speed ?? 0, stuntJump)
+      const result = this.missions.update(simDt, this.player.root.position, !!active, active?.speed ?? 0, stuntJump, {
+        vehicleHealth: active?.health,
+        wanted: this.heat.wanted,
+        playerDown: this.save.health <= 0,
+        enemiesRemaining: aliveTargets,
+      })
+      const stageTrigger = this.missions.consumeStageTrigger()
+      if (stageTrigger?.heistAlertWanted) {
+        this.reportCrime(this.player.root.position, stageTrigger.heistAlertWanted, { immediate: true, escalateIfEqual: true })
+        this.ui.toast('HEIST ALARM TRIPPED — SHAKE THE POLICE!')
+      }
+      if (stageTrigger?.spawnEliminationWave) {
+        this.spawnMissionTargets(stageTrigger.spawnEliminationWave)
+        this.ui.toast('TARGETS SPOTTED — ELIMINATE ALL HOSTILES!')
+      }
       if (result) {
+        this.clearMissionTargets()
         this.save.money += result.reward
+        this.rpg.respect += result.respect
         this.rpg.recordMissionComplete()
         if (!this.save.completed.includes(result.id)) this.save.completed.push(result.id)
         void this.board.complete(result.seconds, !tuning.unranked, result.id)
         this.persist()
-        this.startCutscene('complete', this.player.root.position, `${result.title} COMPLETE  +$${result.reward.toLocaleString()}`)
+        this.ui.showMissionOutcome({
+          status: 'completed',
+          id: result.id,
+          title: result.title,
+          reward: result.reward,
+          respect: result.respect,
+          seconds: result.seconds,
+        })
+        this.missions.consumeOutcome()
+        this.ui.toast(`${result.title} COMPLETE +$${result.reward.toLocaleString()}`)
+      } else {
+        const failedOutcome = this.missions.consumeOutcome()
+        if (failedOutcome && failedOutcome.status === 'failed') {
+          this.clearMissionTargets()
+          this.ui.showMissionOutcome(failedOutcome)
+          this.ui.toast(`MISSION FAILED: ${failedOutcome.reason ?? 'Aborted'}`)
+        }
+      }
+
+      if (this.customWaypoint && this.player.root.position.distanceTo(this.customWaypoint) < 7) {
+        this.customWaypoint = null
+        this.ui.toast('WAYPOINT REACHED')
       }
 
       const witnessEvents = this.life.consumeWitnessEvents()
@@ -2257,7 +2714,12 @@ export class ViceGame extends ViceSessionBase {
         this.persist()
       }
 
-      const policeSee = this.life.hasPoliceLineOfSight(this.player.root.position, this.heat.wanted, this.currentRecognitionModifiers())
+      const rawPoliceSee = this.life.hasPoliceLineOfSight(this.player.root.position, this.heat.wanted, this.currentRecognitionModifiers())
+      const nearestCopDist = this.life.nearestPursuerDistance(this.player.root.position, this.heat.wanted)
+      const susp = this.knowledge.stepSuspicion(rawPoliceSee, simDt, nearestCopDist, 36, this.heat.wanted)
+      const policeSee = !rawPoliceSee
+        ? false
+        : (this.heat.phase !== 'evading' || this.heat.wanted >= 4 || nearestCopDist < 7 || susp >= 1)
       if (policeSee && this.heat.wanted > 0) {
         this.knowledge.recordSighting(this.currentSightingObservation())
       }
@@ -2265,7 +2727,9 @@ export class ViceGame extends ViceSessionBase {
         || this.world.safehouses.some(home => this.player.root.position.distanceTo(home.position) < home.radius + 8)
       const evasionBonus = this.knowledge.evasionDrainMultiplier(this.vehicles.active?.plateNumber ?? null)
       this.peakWanted = Math.max(this.peakWanted, this.heat.wanted)
-      const heatStep = this.heat.update(simDt, this.player.root.position, policeSee, inStealth, evasionBonus)
+      const heatStep = this.heat.update(simDt, this.player.root.position, policeSee, inStealth, evasionBonus, {
+        nearestPatrolDist: nearestCopDist,
+      })
       if (this.heat.wanted === 0) {
         if (this.peakWanted > 0) {
           this.rpg.recordEvadeHeat(this.peakWanted)
@@ -2277,6 +2741,7 @@ export class ViceGame extends ViceSessionBase {
         this.audio.dispatchRadio(this.heat.wanted)
         this.persist()
       } else if (heatStep.starDropped) {
+        grantFocusBonus(this.focusState, 15)
         this.ui.toast(this.heat.wanted === 0 ? 'HEAT CLEARED — COAST IS CLEAR' : 'HEAT COOLED DOWN')
         this.persist()
       }
@@ -2298,8 +2763,12 @@ export class ViceGame extends ViceSessionBase {
         this.handleTurfZoneEvents(null, turfStep.homieEliminatedRival)
       }
 
-      const copDamage = this.life.getDamage(this.player.root.position, simDt, this.heat.wanted)
-      let harm = copDamage + turfStep.playerDamage + storeStep.guardDamagePlayer
+      const copDamage = this.life.getDamage(this.player.root.position, simDt, this.heat.wanted, {
+        sprinting: this.input.held('sprint') && !this.rpg.exhausted,
+        crouching: this.input.held('crouch'),
+        inVehicle: Boolean(active),
+      })
+      let harm = copDamage + turfStep.playerDamage + storeStep.guardDamagePlayer + targetDamagePlayer
       if (harm > 0 && this.hitCooldown <= 0) {
         if (!this.vehicles.active && this.player.cover.active && this.player.cover.coverBehindCar) {
           this.player.damageCoverCar(harm)
@@ -2324,12 +2793,19 @@ export class ViceGame extends ViceSessionBase {
           bankBalance: this.save.bankBalance ?? 0,
           uncleanedLoot: this.save.uncleanedLoot ?? 0,
         })
+        if (this.missions.current) {
+          this.missions.cancel('Wasted during contract')
+          const failed = this.missions.consumeOutcome()
+          if (failed) this.ui.showMissionOutcome(failed)
+          this.clearMissionTargets()
+        }
         this.save.money = 0
         this.save.uncleanedLoot = 0
-        this.taxiRide = null; this.heat.reset(); this.knowledge.reset(); this.turf.dismissSquad(); this.closeDrawer()
+        this.taxiRide = null; this.carriedStoreItem = null; this.heat.reset(); this.knowledge.reset(); this.turf.dismissSquad(); this.closeDrawer()
         this.clearActiveRide(this.world.spawn, this.world.spawn)
         this.save.health = 100
         this.rpg.stamina = 100; this.rpg.exhausted = false; this.playerArmor = 0
+        resetFocus(this.focusState)
         this.ui.toast(`WASTED — LOST $${(penalty.lostCash + penalty.lostLoot).toLocaleString()} POCKET/LOOT · BANK PROTECTED ($${penalty.bankProtected.toLocaleString()})`)
         this.persist()
       }
@@ -2346,9 +2822,11 @@ export class ViceGame extends ViceSessionBase {
         this.persist(stateChanged || this.saveTimer >= 6.0)
       }
     } else {
+      this.prevBoostActive = false
       this.input.consume('vehicle'); this.input.consume('interact'); this.input.consume('reload'); this.input.consume('shoot')
       this.input.consume('jump'); this.input.consume('confirm'); this.input.consume('stats'); this.input.consume('recruit'); this.input.consume('attach')
       this.input.consume('cover'); this.input.consume('phone'); this.input.consume('mask'); this.input.consume('holster')
+      this.input.consume('horn'); this.input.consume('headlights')
     }
 
     const focus = this.player.root.position
@@ -2385,6 +2863,7 @@ export class ViceGame extends ViceSessionBase {
         engineStalled: vTele?.engineStalled ?? false,
         cranking: (vTele?.crankProgress ?? 0) > 0,
         turbo: this.vehicles.active?.type === 'sport',
+        playerSiren: this.vehicles.active?.sirenActive,
       },
     )
   }
@@ -2426,7 +2905,9 @@ export class ViceGame extends ViceSessionBase {
       const distance = this.vehicles.active ? 11.5 + Math.min(2.5, speed * .035) : aiming ? CONFIG.camera.distance - 0.6 : CONFIG.camera.distance + 1.4
       const desired = new THREE.Vector3(focus.x + Math.sin(targetYaw) * distance, focus.y + (aiming ? 3.8 : 4.8) + this.pitch * 5, focus.z + Math.cos(targetYaw) * distance)
       this.camera.position.lerp(desired, 1 - Math.exp(-Math.max(2, CONFIG.camera.follow) * dt))
-      const targetFov = this.vehicles.active ? 59 + Math.min(4, speed * .08) : aiming ? spec.adsFov : CONFIG.camera.fov
+      const targetFov = this.vehicles.active
+        ? 59 + Math.min(4, speed * .08) + (this.vehicles.active.boostActive ? 5 : 0)
+        : aiming ? spec.adsFov : CONFIG.camera.fov
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-12 * dt))
       this.camera.updateProjectionMatrix()
       this.camera.lookAt(focus.x, focus.y + 1.45, focus.z)
@@ -2456,7 +2937,6 @@ export class ViceGame extends ViceSessionBase {
     const minutes = 16 * 60 + 13 + Math.floor(this.elapsed / 6)
     const time = `${String(Math.floor(minutes / 60) % 24).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
     this.currentTimeLabel = time
-    const target = this.missions.target ?? this.customWaypoint
     const ammoInfo = this.arsenal.getAmmoDisplay(spec)
     const activeWar = this.turf.activeWar
     const apbIntel = this.knowledge.getApbHudIntel(this.vehicles.active?.plateNumber ?? null, this.heat.wanted)
@@ -2480,8 +2960,10 @@ export class ViceGame extends ViceSessionBase {
       weaponName: this.holstered ? `${spec.shortName} [HOLSTERED]` : spec.shortName,
       weaponAmmoText: this.holstered ? 'CONCEALED' : spec.fireMode === 'melee' ? 'MELEE' : `${ammoInfo.mag} / ${ammoInfo.reserve}`,
       stamina: this.rpg.stamina,
-      focusGauge: this.focusGauge,
-      focusActive: this.focusActive,
+      staminaExhausted: this.rpg.exhausted,
+      focusGauge: this.focusState.focus,
+      focusActive: this.focusState.active,
+      focusCooldown: this.focusState.cooldownTimer > 0,
       protagonist,
       partnerActive: this.partner.active,
       partnerBond: this.save.partnerBond ?? 32,
@@ -2508,6 +2990,13 @@ export class ViceGame extends ViceSessionBase {
         }
       }),
       activeStoreCategory: this.activeStoreCategory,
+      customWaypoint: this.customWaypoint ? { x: this.customWaypoint.x, z: this.customWaypoint.z } : null,
+      missionTracker: this.missions.getHudTracker(focus),
+      missionMarkers: this.missions.getAvailableMarkers(this.save.completed),
+      specialVehicles: this.vehicles.vehicles
+        .filter(v => v.vehicleClass === 'sport' || v.vehicleClass === 'boat' || v.vehicleClass === 'helicopter' || v.isPersonal)
+        .map(v => ({ x: v.root.position.x, z: v.root.position.z, label: v.name, kind: v.vehicleClass })),
+      completedMissions: this.save.completed,
       holdup: activeHoldup
         ? {
             storeName: activeHoldup.spec.name,
@@ -2530,7 +3019,7 @@ export class ViceGame extends ViceSessionBase {
       heading: this.yaw,
       prompt,
       weather: this.save.weather,
-      target: target ? { x: target.x, z: target.z } : null,
+      target: this.missions.target ? { x: this.missions.target.x, z: this.missions.target.z } : null,
       safehouses: this.world.safehouses.map(home => ({ x: home.position.x, z: home.position.z })),
       heat: heatHud,
       police: this.life.getPoliceBlips(),
@@ -2540,6 +3029,9 @@ export class ViceGame extends ViceSessionBase {
       apb: apbIntel,
       apbTickerExpanded: apbExpanded,
       grittyFilter: this.grittyFilter,
+      carriedItemLabel: this.carriedStoreItem
+        ? `CARRYING: ${this.carriedStoreItem.item.label.toUpperCase()} ($${this.discountedStorePrice(this.carriedStoreItem.item.price)}) · CAISSE [E] PAY / EXIT STEAL`
+        : null,
       vehicleTelemetry: rawTele
         ? {
             seatbeltLatched: rawTele.seatbeltBuckled,
@@ -2555,6 +3047,11 @@ export class ViceGame extends ViceSessionBase {
             isPersonal: rawTele.isPersonal,
             alarmActive: rawTele.alarmActive,
             hotwiringProgress: rawTele.hotwiringProgress,
+            boostFuel: rawTele.boostFuel,
+            boostActive: rawTele.boostActive,
+            headlightsOn: rawTele.headlightsOn,
+            sirenActive: rawTele.sirenActive,
+            damageStageLabel: getVehicleDamageStage(this.vehicles.active?.health ?? 100),
           }
         : null,
     })
@@ -2602,8 +3099,8 @@ export class ViceGame extends ViceSessionBase {
       rpg: this.rpg.getHudState(),
       homieCount: this.turf.recruitedCount,
       turfWar: activeWar ? { zoneName: activeWar.name, wave: activeWar.wave, totalWaves: activeWar.totalWaves, remaining: activeWar.remainingEnemies } : null,
-      focusGauge: this.focusGauge,
-      focusActive: this.focusActive,
+      focusGauge: this.focusState.focus,
+      focusActive: this.focusState.active,
       protagonist,
       conductTier,
       conductScore,
@@ -2623,6 +3120,7 @@ export class ViceGame extends ViceSessionBase {
       masked: this.knowledge.masked,
       inCover: this.player.cover.active,
       aiming,
+      focusActive: this.focusState.active,
       wheelOpen: this.wheelOpen,
       phoneOpen: this.phoneOpen,
     })

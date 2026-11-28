@@ -8,11 +8,27 @@ import {
   type Unsubscribe,
   type User,
 } from 'firebase/auth'
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore'
+import { doc, getDocFromServer, getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore'
 import firebaseConfig from '../../firebase-applet-config.json'
 
 const app = initializeApp(firebaseConfig)
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId)
+
+function createFirestoreDb(): Firestore {
+  if (typeof window !== 'undefined') {
+    try {
+      return initializeFirestore(
+        app,
+        { experimentalForceLongPolling: true },
+        firebaseConfig.firestoreDatabaseId,
+      )
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId)
+    }
+  }
+  return getFirestore(app, firebaseConfig.firestoreDatabaseId)
+}
+
+export const db = createFirestoreDb()
 export const auth = getAuth(app)
 
 const googleProvider = new GoogleAuthProvider()
@@ -67,20 +83,21 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 }
 
 let connectionChecked = false
-export async function testConnection(): Promise<void> {
-  if (connectionChecked) return
+export async function testConnection(): Promise<boolean> {
+  if (connectionChecked) return true
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false
+  }
   connectionChecked = true
   try {
     await getDocFromServer(doc(db, 'test', 'connection'))
+    return true
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.')
+      console.warn('Firestore backend unreachable during boot check; running with local save fallback.')
     }
+    return false
   }
-}
-
-if (typeof window !== 'undefined') {
-  void testConnection()
 }
 
 export async function signInWithGoogle(): Promise<User | null> {

@@ -28,10 +28,24 @@ export type Vehicle = {
   isElectric: boolean
   fuel: number
   trunkWeapons: string[]
+  boostFuel: number
+  boostActive: boolean
+  headlightsOn: boolean
+  sirenActive: boolean
+}
+
+export type VehicleDamageStage = 'Intact' | 'Dented' | 'Smoking' | 'Sputtering' | 'Wrecked'
+
+export function getVehicleDamageStage(health: number): VehicleDamageStage {
+  if (health <= 0) return 'Wrecked'
+  if (health <= 35) return 'Sputtering'
+  if (health <= 65) return 'Smoking'
+  if (health <= 82) return 'Dented'
+  return 'Intact'
 }
 
 export type VehicleSurface = 'asphalt' | 'wet' | 'sand' | 'dirt' | 'water'
-export type VehicleInput = { throttle: number; steer: number; handbrake: boolean }
+export type VehicleInput = { throttle: number; steer: number; handbrake: boolean; boost?: boolean }
 
 export type VehicleTelemetry = {
   speedKmh: number
@@ -48,7 +62,7 @@ export type VehicleTelemetry = {
   suspensionCreak: boolean
   plateNumber: string
   colorName: string
-  damageState: string
+  damageState: VehicleDamageStage
   windshieldCracked: boolean
   securityTier: 1 | 2 | 3
   fuel: number
@@ -57,6 +71,10 @@ export type VehicleTelemetry = {
   isPersonal: boolean
   alarmActive: boolean
   hotwiringProgress: number
+  boostFuel: number
+  boostActive: boolean
+  headlightsOn: boolean
+  sirenActive: boolean
 }
 
 export type VehicleCollisionReaction = {
@@ -154,6 +172,7 @@ type VehicleParts = {
   lastDeformHash: number
   hotwireDuration: number
   hotwireProgress: number
+  headlightsManualOverride: boolean
 }
 
 type Particle = {
@@ -172,7 +191,7 @@ const damp = THREE.MathUtils.damp
 const UP = new THREE.Vector3(0, 1, 0)
 const PARTICLE_LIMIT = 100
 const SKIDMARK_LIMIT = 140
-const NO_INPUT: VehicleInput = { throttle: 0, steer: 0, handbrake: false }
+const NO_INPUT: VehicleInput = { throttle: 0, steer: 0, handbrake: false, boost: false }
 const GROUND_Y = 0
 const HELICOPTER_CEILING = 32
 
@@ -270,6 +289,7 @@ export class VehicleSystem {
     suspensionBottomed: false,
   }
   private plateCounter = 1
+  private ambientDarkMode = false
 
   constructor(private readonly scene: THREE.Scene) {
     this.headlightLeft.castShadow = false
@@ -386,6 +406,9 @@ export class VehicleSystem {
       const data = this.parts.get(vehicle)
       if (data) {
         data.seatbeltTimer = 0
+        if (!data.headlightsManualOverride) {
+          vehicle.headlightsOn = this.ambientDarkMode
+        }
         if (vehicle.isPersonal || vehicle.hotwired) {
           data.hotwireProgress = 1
         } else if (vehicle.securityTier === 1) {
@@ -403,6 +426,34 @@ export class VehicleSystem {
         }
       }
     }
+  }
+
+  setAmbientNightMode(isDark: boolean): void {
+    this.ambientDarkMode = isDark
+    if (this.active) {
+      const data = this.parts.get(this.active)
+      if (data && !data.headlightsManualOverride) {
+        this.active.headlightsOn = isDark
+      }
+    }
+  }
+
+  toggleHeadlights(vehicle = this.active): boolean {
+    if (!vehicle) return false
+    const data = this.parts.get(vehicle)
+    if (data) data.headlightsManualOverride = true
+    vehicle.headlightsOn = !vehicle.headlightsOn
+    return vehicle.headlightsOn
+  }
+
+  triggerHornOrSiren(vehicle = this.active): { isSiren: boolean; active: boolean } {
+    if (!vehicle) return { isSiren: false, active: false }
+    const isEmergency = vehicle.vehicleClass === 'taxi' || vehicle.vehicleClass === 'suv' || vehicle.name.toLowerCase().includes('patrol') || vehicle.name.toLowerCase().includes('police')
+    if (isEmergency && vehicle.vehicleClass !== 'taxi') {
+      vehicle.sirenActive = !vehicle.sirenActive
+      return { isSiren: true, active: vehicle.sirenActive }
+    }
+    return { isSiren: false, active: true }
   }
 
   /** Step vehicle security hotwire, alarms, GPS tracker pings, and fuel/EV battery consumption. */
@@ -579,7 +630,7 @@ export class VehicleSystem {
     const gearMin = (gear - 1) * 7.5
     const rpmRatio = clamp((absSpeed - gearMin) / 8.5, 0.12, 1.0)
     const rpm = Math.round(900 + rpmRatio * 5800)
-    const damageState = v.health > 82 ? 'Intact' : v.health > 45 ? 'Dented' : 'Wrecked'
+    const damageState = getVehicleDamageStage(v.health)
     return {
       speedKmh,
       rpm,
@@ -604,6 +655,10 @@ export class VehicleSystem {
       isPersonal: v.isPersonal,
       alarmActive: v.alarmActive,
       hotwiringProgress: v.hotwired || v.isPersonal ? 1 : d.hotwireProgress,
+      boostFuel: v.boostFuel,
+      boostActive: v.boostActive,
+      headlightsOn: v.headlightsOn,
+      sirenActive: v.sirenActive,
     }
   }
 
@@ -624,6 +679,7 @@ export class VehicleSystem {
       throttle: clamp(Number.isFinite(input.throttle) ? input.throttle : 0, -1, 1),
       steer: clamp(Number.isFinite(input.steer) ? input.steer : 0, -1, 1),
       handbrake: Boolean(input.handbrake),
+      boost: Boolean(input.boost),
     }
     while (remaining > 1e-7) {
       const step = Math.min(remaining, 1 / 30)
@@ -650,8 +706,9 @@ export class VehicleSystem {
       const rightX = Math.cos(this.active.heading)
       const rightZ = -Math.sin(this.active.heading)
       const pos = this.active.root.position
-      this.headlightLeft.intensity = d.leftHeadlightBroken ? 0 : 15
-      this.headlightRight.intensity = d.rightHeadlightBroken ? 0 : 15
+      const lightsEnabled = this.active.headlightsOn
+      this.headlightLeft.intensity = !lightsEnabled || d.leftHeadlightBroken ? 0 : 18
+      this.headlightRight.intensity = !lightsEnabled || d.rightHeadlightBroken ? 0 : 18
       this.headlightLeft.position.set(pos.x + fwdX * 1.65 - rightX * 0.68, pos.y + 1.0, pos.z + fwdZ * 1.65 - rightZ * 0.68)
       this.headlightTargetLeft.position.set(pos.x + fwdX * 18 - rightX * 1.1, Math.max(0, pos.y - 0.4), pos.z + fwdZ * 18 - rightZ * 1.1)
       this.headlightTargetLeft.updateMatrixWorld()
@@ -864,6 +921,7 @@ export class VehicleSystem {
       smokeTimer: 0, fireTimer: 0, impactCooldown: 0, punctureTimer: 0, damageStage: 0,
       phase: Math.random() * Math.PI * 2, lastDeformHash: 0,
       hotwireDuration, hotwireProgress: securityTier === 1 ? 1 : 0,
+      headlightsManualOverride: false,
     }
     const vehicle: Vehicle = {
       root, type, name, speed: 0, health: 100, heading, velocity: new THREE.Vector3(),
@@ -880,6 +938,10 @@ export class VehicleSystem {
       isElectric: vehicleClass === 'sport' && name === 'Neon Sport',
       fuel: 72 + Math.round(Math.random() * 26),
       trunkWeapons: ['carbine', 'pump_shotgun'],
+      boostFuel: 100,
+      boostActive: false,
+      headlightsOn: false,
+      sirenActive: false,
     }
     if (type === 'motorbike') this.buildBike(parts)
     else if (type === 'truck') this.buildTruck(parts)
@@ -967,15 +1029,33 @@ export class VehicleSystem {
       grip *= 0.86 + 0.12 * Math.sin(this.time * 38)
     } else if (input.handbrake && !helicopter) grip *= 0.22
 
-    if (v.health <= 0 || data.engineStalled || !v.hotwired || v.fuel <= 0.1) power = 0
-    else if (v.health < 25) power *= 0.55
+    const dmgStage = getVehicleDamageStage(v.health)
+    if (v.health <= 0 || data.engineStalled || !v.hotwired || v.fuel <= 0.1) {
+      power = 0
+    } else if (dmgStage === 'Sputtering') {
+      power *= 0.62
+      speedLimit *= 0.72
+    } else if (dmgStage === 'Smoking') {
+      power *= 0.92
+      speedLimit *= 0.94
+    }
+
+    const canBoost = v === this.active && Boolean(input.boost) && input.throttle > 0.1 && v.boostFuel > 2 && power > 0 && !helicopter
+    v.boostActive = canBoost
+    if (canBoost) {
+      v.boostFuel = clamp(v.boostFuel - dt * 28, 0, 100)
+      power *= 1.65
+      speedLimit *= 1.32
+    } else {
+      v.boostFuel = clamp(v.boostFuel + dt * 9.5, 0, 100)
+    }
 
     // Non-ABS wheel lockup cuts steering authority under full footbrake
     const lockSteerMult = absLockup && !input.handbrake && input.throttle < -0.5 ? 0.52 : 1.0
     const turnSpeed = helicopter
       ? h.turn * (0.65 + 0.35 * Math.min(1, absLong / 10))
       : h.turn * Math.min(1, Math.max(0.28, absLong / 4.2)) / (1 + absLong * 0.036) * lockSteerMult
-    const driftTurn = input.handbrake && !helicopter ? 1.28 : 1
+    const driftTurn = input.handbrake && !helicopter ? 1.38 : 1
     const steerWithAxle = clamp(input.steer + (absLong > 2 ? data.axleBias : 0), -1, 1)
     v.heading -= steerWithAxle * turnSpeed * (helicopter ? 1 : forwardSign) * driftTurn * dt
     v.heading = Math.atan2(Math.sin(v.heading), Math.cos(v.heading))
@@ -1003,7 +1083,10 @@ export class VehicleSystem {
       const resistance = (boat ? 0.8 : 1.25) * dt
       longitudinal = Math.sign(longitudinal) * Math.max(0, Math.abs(longitudinal) - resistance)
     }
-    if (input.handbrake && !helicopter) longitudinal *= Math.exp(-1.45 * dt)
+    if (input.handbrake && !helicopter) {
+      const driftDecay = Math.abs(input.steer) > 0.15 ? 0.55 : 1.45
+      longitudinal *= Math.exp(-driftDecay * dt)
+    }
     longitudinal = clamp(longitudinal, -Math.min(h.reverse, speedLimit), speedLimit)
     lateral *= Math.exp(-grip * dt)
     v.velocity.x = this.scratchForward.x * longitudinal + this.scratchRight.x * lateral
@@ -1265,7 +1348,7 @@ export class VehicleSystem {
       data.hoodPivot.rotation.x = damp(data.hoodPivot.rotation.x, targetHoodLift, 11, dt)
     }
 
-    // Pooled skidmarks & tire smoke when sliding/burning out
+    // Pooled skidmarks, tire smoke & nitro exhaust flames
     if (data.wheelSpinSlip > 0.52 && v === this.active && surface !== 'water') {
       if (this.skidTimer <= 0) {
         this.skidTimer = 0.045
@@ -1273,11 +1356,45 @@ export class VehicleSystem {
       }
       if (Math.random() < 0.45) this.emitTireSmoke(v, data)
     }
+    if (v.boostActive && Math.random() < 0.75) {
+      this.emitNitroFlame(v, data)
+    }
 
     if (data.rotor) data.rotor.rotation.y += dt * (v === this.active ? 26 : v.root.position.y > 0.1 ? 16 : 3)
     if (data.tailRotor) data.tailRotor.rotation.x += dt * (v === this.active ? 38 : 5)
     const braking = input.handbrake || (input.throttle < -0.05 && v.speed > 0.5) || (input.throttle > 0.05 && v.speed < -0.5)
-    data.brakeLight.emissiveIntensity = braking ? 3.6 : 1.35
+    data.brakeLight.emissiveIntensity = braking ? 3.6 : v.headlightsOn ? 1.65 : 1.15
+  }
+
+  private emitNitroFlame(v: Vehicle, data: VehicleParts): void {
+    if (this.particles.length >= PARTICLE_LIMIT) return
+    const mat = new THREE.MeshBasicMaterial({
+      color: Math.random() < 0.6 ? '#4de8ff' : '#ff9f43',
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    })
+    const mesh = new THREE.Mesh(this.particleGeometry, mat)
+    mesh.userData.vehicleEffect = true
+    const fwdX = -Math.sin(v.heading)
+    const fwdZ = -Math.cos(v.heading)
+    mesh.position.set(
+      v.root.position.x - fwdX * (data.handling.length + 0.15) + (Math.random() - 0.5) * 0.25,
+      v.root.position.y + 0.45,
+      v.root.position.z - fwdZ * (data.handling.length + 0.15) + (Math.random() - 0.5) * 0.25,
+    )
+    mesh.scale.setScalar(0.16)
+    this.scene.add(mesh)
+    this.particles.push({
+      mesh,
+      velocity: new THREE.Vector3(-fwdX * 6, 0.4, -fwdZ * 6),
+      age: 0,
+      life: 0.16,
+      baseSize: 0.16,
+      gravity: 0.2,
+      spin: new THREE.Vector3(),
+      disposableMaterial: true,
+    })
   }
 
   private refreshObstacles(): void {
