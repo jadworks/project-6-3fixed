@@ -63,7 +63,7 @@ export class SanAndreasRpg {
   }
 
   get hungerHealthDrainPerSec(): number {
-    return this.hunger <= 0 ? 1.2 : 0
+    return 0
   }
 
   update(
@@ -71,8 +71,8 @@ export class SanAndreasRpg {
     input: { sprinting: boolean; moving: boolean; swimming: boolean; inVehicle: boolean; vehicleSpeed: number; crashed: boolean },
   ): { leveledStat: string | null } {
     let leveledStat: string | null = null
-    // Hunger slowly ticks down during active movement or combat
-    const hungerDecay = input.sprinting ? 0.28 : input.moving ? 0.14 : 0.06
+    // Hunger ticks down only during physical exertion (never drains while standing idle)
+    const hungerDecay = (input.sprinting || input.swimming) && input.moving ? 0.16 : input.moving && !input.inVehicle ? 0.05 : 0
     this.hunger = clamp100(this.hunger - hungerDecay * dt)
 
     // Stamina drain vs recovery

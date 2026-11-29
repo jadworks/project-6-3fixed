@@ -98,7 +98,7 @@ export class WantedHUD {
       </div>
       <div class="vbn-apb-wrap" data-apb-wrap hidden>
         <div class="vbn-apb-badges">
-          <span class="vbn-apb-stealth-badge" data-apb-stealth-badge title="Unrecognized / stealth evasion" hidden>${STEALTH_EYE_SVG}<span>HIDDEN</span></span>
+          <span class="vbn-apb-stealth-badge" data-apb-stealth-badge title="Out of police sight" hidden>${STEALTH_EYE_SVG}<span>OUT OF SIGHT</span></span>
           <span class="vbn-apb-tag is-red" data-apb-weapon hidden>ARMED</span>
           <span class="vbn-apb-tag is-amber" data-apb-vehicle hidden>APB</span>
         </div>
@@ -242,7 +242,7 @@ export class WantedHUD {
 
     if (this.apbWrap) {
       const stealthActive = Boolean(
-        wanted > 0 && isEvading && apb && (apb.outfitCleared || apb.cleanVehicle || apb.masked || !apb.faceIdentified),
+        wanted > 0 && isEvading && (!apb || apb.outfitCleared || apb.cleanVehicle || apb.masked || !apb.faceIdentified),
       )
       const showWeapon = Boolean(wanted > 0 && apb?.armedClass)
       const showPlate = Boolean(wanted > 0 && apb?.vehicleApb)

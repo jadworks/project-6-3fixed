@@ -135,6 +135,8 @@ export class StoreWorld {
   private readonly roofMat = new THREE.MeshStandardMaterial({ color: '#e8e0cf', roughness: 0.82 })
   private readonly skinMat = new THREE.MeshStandardMaterial({ color: '#dca47e', roughness: 0.72 })
   private readonly guardMat = new THREE.MeshStandardMaterial({ color: '#263954', roughness: 0.75 })
+  private readonly _tmpVec = new THREE.Vector3()
+  private readonly _worldPos = new THREE.Vector3()
   private time = 0
 
   constructor(private readonly scene: THREE.Scene) {
@@ -442,7 +444,7 @@ export class StoreWorld {
     smashedCaseStore: StoreRuntimeState | null
     lootGained: number
   } {
-    const tmp = new THREE.Vector3()
+    const tmp = this._tmpVec
     for (const s of this.states) {
       if (origin.distanceToSquared(s.worldCenter) > 48 * 48) continue
       if (s.cctvActive) {
@@ -460,9 +462,8 @@ export class StoreWorld {
       }
       if (s.casesBroken < s.displayCaseMeshes.length) {
         const caseMesh = s.displayCaseMeshes[s.casesBroken]
-        const worldPos = new THREE.Vector3()
-        caseMesh.getWorldPosition(worldPos)
-        tmp.copy(worldPos).sub(origin)
+        caseMesh.getWorldPosition(this._worldPos)
+        tmp.copy(this._worldPos).sub(origin)
         const proj = tmp.dot(direction)
         if (proj > 0 && proj < maxRange) {
           const perpSq = tmp.lengthSq() - proj * proj
@@ -600,9 +601,8 @@ export class StoreWorld {
         }
 
         if (s.guardGroup && !s.guardDown) {
-          const guardWorld = new THREE.Vector3()
-          s.guardGroup.getWorldPosition(guardWorld)
-          const lookAngle = Math.atan2(playerPos.x - guardWorld.x, playerPos.z - guardWorld.z) - s.spec.facing
+          s.guardGroup.getWorldPosition(this._worldPos)
+          const lookAngle = Math.atan2(playerPos.x - this._worldPos.x, playerPos.z - this._worldPos.z) - s.spec.facing
           s.guardGroup.rotation.y = THREE.MathUtils.damp(s.guardGroup.rotation.y, lookAngle, 6, dt)
           if (s.alarmTriggered || s.intimidation < 40) {
             s.guardFireCooldown -= dt
@@ -632,9 +632,8 @@ export class StoreWorld {
   neutralizeNearestGuard(pos: THREE.Vector3, maxDist = 11): boolean {
     for (const s of this.states) {
       if (!s.guardGroup || s.guardDown) continue
-      const worldG = new THREE.Vector3()
-      s.guardGroup.getWorldPosition(worldG)
-      if (worldG.distanceTo(pos) <= maxDist) {
+      s.guardGroup.getWorldPosition(this._worldPos)
+      if (this._worldPos.distanceTo(pos) <= maxDist) {
         s.guardDown = true
         s.guardGroup.rotation.x = -Math.PI / 2
         return true

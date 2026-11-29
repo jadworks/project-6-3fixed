@@ -100,6 +100,16 @@ export class CombatHud {
 
     gamePanel.append(this.vignetteEl, this.reticleEl, this.wheelEl, this.statsEl)
 
+    this.wheelEl.addEventListener('pointermove', ev => {
+      if (this.wheelEl.hidden) return
+      this.selectSectorByPointer(ev.clientX, ev.clientY)
+    })
+
+    this.wheelEl.addEventListener('mousemove', ev => {
+      if (this.wheelEl.hidden) return
+      this.selectSectorByPointer(ev.clientX, ev.clientY)
+    })
+
     this.wheelEl.addEventListener('click', ev => {
       const target = ev.target as Element
       const sectorBtn = target.closest<HTMLElement>('[data-wheel-sector]')
@@ -131,6 +141,28 @@ export class CombatHud {
     })
   }
 
+  /** Map pointer coordinates around the radial weapon wheel ring to one of the 8 weapon sectors. */
+  selectSectorByPointer(clientX: number, clientY: number): boolean {
+    const body = this.wheelEl.querySelector<HTMLElement>('.vbn-wheel-body')
+    if (!body) return false
+    const rect = body.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return false
+    const cx = rect.left + rect.width * 0.5
+    const cy = rect.top + rect.height * 0.5
+    const dx = clientX - cx
+    const dy = clientY - cy
+    const dist = Math.hypot(dx, dy)
+    // Ignore center hub so hovering variant/attachment controls doesn't switch sectors
+    if (dist < rect.width * 0.21 || dist > rect.width * 0.62) return false
+    const angleDeg = ((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360
+    const sector = Math.floor(((angleDeg + 22.5) % 360) / 45)
+    if (sector !== this.lastSector) {
+      this.callbacks.selectSector(sector, false)
+      return true
+    }
+    return false
+  }
+
   /** Map a controller analog stick vector (x, y) to one of the 8 radial weapon sectors. */
   selectSectorByStick(x: number, y: number): boolean {
     if (Math.hypot(x, y) < 0.45) return false
@@ -144,27 +176,44 @@ export class CombatHud {
     return false
   }
 
+  private sectorGlyph(category: string, x: number, y: number): string {
+    const g = (d: string) => `<path class="vbn-wheel-glyph" d="${d}" transform="translate(${(x - 10).toFixed(1)} ${(y - 10).toFixed(1)}) scale(0.83)"/>`
+    switch (category) {
+      case 'handgun': return g('M3 9h14v3h-6l-1 5H6l1-5H3z')
+      case 'smg': return g('M2 10h15v3h-5v5H9v-5H5l-1 3H2z')
+      case 'shotgun': return g('M2 11h19v2.5H9l-4 4H2l3-4H2z')
+      case 'rifle': return g('M2 10.5h18l2 1.5-2 1.5h-6v4h-3v-4H6l-3 3H1z')
+      case 'precision': return g('M2 11h19v2H2zm6-3h7v2H8zm2 5h3v4h-3z')
+      case 'heavy': return g('M3 8h15l3 3-3 3H3v-2h11v-2H3zm3 7h8v3H6z')
+      case 'thrown': return g('M9 5h6v2l2 2v6a5 5 0 0 1-10 0V9l2-2z')
+      default: return g('M6 12a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3z')
+    }
+  }
+
   private buildWheelMarkup(): string {
     const cx = 210
     const cy = 210
     const wedges = WEAPON_SECTORS.map((sector, idx) => {
       const start = idx * 45 - 22.5
       const end = start + 45
-      const [lx, ly] = polarPt(cx, cy, 138, idx * 45)
+      const [gx, gy] = polarPt(cx, cy, 152, idx * 45)
+      const [lx, ly] = polarPt(cx, cy, 126, idx * 45)
       return `
         <g class="vbn-wheel-sector" data-wheel-sector="${idx}" role="button" tabindex="0" aria-label="${sector.label}">
-          <path d="${wedgePath(cx, cy, 86, 192, start + 1.2, end - 1.2)}"/>
-          <text x="${lx.toFixed(1)}" y="${(ly - 4).toFixed(1)}" class="vbn-wheel-num">${idx + 1}</text>
-          <text x="${lx.toFixed(1)}" y="${(ly + 11).toFixed(1)}" class="vbn-wheel-label">${sector.short}</text>
+          <path class="vbn-wheel-wedge" d="${wedgePath(cx, cy, 88, 196, start + 1.4, end - 1.4)}"/>
+          ${this.sectorGlyph(sector.id, gx, gy - 4)}
+          <text x="${lx.toFixed(1)}" y="${(ly + 10).toFixed(1)}" class="vbn-wheel-label">${idx + 1} · ${sector.short}</text>
         </g>
       `
     }).join('')
 
     return `
       <div class="vbn-wheel-stage">
-        <div class="vbn-wheel-header"><span>TACTICAL SLOW-MO · 25%</span><strong>WEAPON WHEEL</strong><button type="button" class="vbn-wheel-close" data-wheel-close>✕</button></div>
+        <div class="vbn-wheel-header"><span>TACTICAL SLOW-MO · 25%</span><strong>WEAPON WHEEL</strong><button type="button" class="vbn-wheel-close" data-wheel-close aria-label="Close weapon wheel">✕</button></div>
         <div class="vbn-wheel-body">
           <svg class="vbn-wheel-svg" viewBox="0 0 420 420" aria-label="8-sector weapon wheel">
+            <circle class="vbn-wheel-outer-ring" cx="210" cy="210" r="201"/>
+            <circle class="vbn-wheel-inner-ring" cx="210" cy="210" r="85"/>
             ${wedges}
           </svg>
           <div class="vbn-wheel-core">
@@ -178,9 +227,9 @@ export class CombatHud {
             </div>
             <div class="vbn-wheel-variants" data-wheel-variants></div>
             <div class="vbn-wheel-atts" data-wheel-atts></div>
-            <p class="vbn-wheel-hint">1–8 SECTOR · CLICK SECTOR TO CYCLE · B ATTACH · RELEASE TAB</p>
           </div>
         </div>
+        <p class="vbn-wheel-hint">MOVE CURSOR OR 1–8 · CLICK TO CYCLE · B ATTACH · RELEASE TAB</p>
       </div>
     `
   }

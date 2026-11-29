@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import type { WorldCollider, WorldRamp } from './viceWorld'
-import { resolveVehicleWorldCollision, supportHeightAt } from './worldCollision'
+import { resolvePlayerCollision, resolveVehicleWorldCollision, supportHeightAt, type VehicleCollisionResult } from './worldCollision'
 
 /**
  * The root position is the authoritative world position, at ground/water level.
@@ -184,6 +184,7 @@ type Particle = {
   gravity: number
   spin: THREE.Vector3
   disposableMaterial: boolean
+  isSharedEffect?: boolean
 }
 
 const clamp = THREE.MathUtils.clamp
@@ -268,6 +269,18 @@ export class VehicleSystem {
   private readonly scratchDirection = new THREE.Vector3()
   private readonly scratchOrigin = new THREE.Vector3()
   private readonly scratchLocalImpact = new THREE.Vector3()
+  private readonly scratchExit = new THREE.Vector3()
+  private readonly scratchExitLeft = new THREE.Vector3()
+  private readonly scratchNoseContact = new THREE.Vector3()
+  private readonly scratchCollideContact = new THREE.Vector3()
+  private readonly scratchCollisionResult: VehicleCollisionResult = {
+    hit: false,
+    impactSpeed: 0,
+    contact: new THREE.Vector3(),
+    normalX: 0,
+    normalZ: 0,
+  }
+  private readonly effectMaterials = new Map<string, THREE.MeshBasicMaterial>()
   private obstacles: THREE.Object3D[] = []
   private worldColliders: WorldCollider[] = []
   private worldRamps: WorldRamp[] = []
@@ -527,14 +540,26 @@ export class VehicleSystem {
     )
   }
 
-  /** Exit on the right-hand side. The caller owns player visibility and teleportation. */
+  /** Exit on the clear side of the vehicle (right side preferred, left fallback if obstructed by a wall). */
   exit(): THREE.Vector3 | null {
     const vehicle = this.active
     if (!vehicle) return null
     const data = this.parts.get(vehicle)!
     this.active = null
-    const right = new THREE.Vector3(Math.cos(vehicle.heading), 0, -Math.sin(vehicle.heading))
-    return vehicle.root.position.clone().addScaledVector(right, data.handling.width + 1.0)
+    const offset = data.handling.width + 1.0
+    this.scratchRight.set(Math.cos(vehicle.heading), 0, -Math.sin(vehicle.heading))
+    const rightExit = vehicle.root.position.clone().addScaledVector(this.scratchRight, offset)
+    if (this.worldColliders.length === 0) return rightExit
+
+    this.scratchExit.copy(rightExit)
+    const rightBlocked = resolvePlayerCollision(this.scratchExit, vehicle.root.position, this.worldColliders, 0.44)
+    if (!rightBlocked) return rightExit
+
+    this.scratchExitLeft.copy(vehicle.root.position).addScaledVector(this.scratchRight, -offset)
+    const leftProbe = this.scratchOrigin.copy(this.scratchExitLeft)
+    const leftBlocked = resolvePlayerCollision(leftProbe, vehicle.root.position, this.worldColliders, 0.44)
+    if (!leftBlocked) return this.scratchExitLeft.clone()
+    return this.scratchExit.clone()
   }
 
   /** High-speed bailout (F at speed): driver jumps out tumbling while car coasts and swerves driverless. */
@@ -1054,7 +1079,7 @@ export class VehicleSystem {
     const lockSteerMult = absLockup && !input.handbrake && input.throttle < -0.5 ? 0.52 : 1.0
     const turnSpeed = helicopter
       ? h.turn * (0.65 + 0.35 * Math.min(1, absLong / 10))
-      : h.turn * Math.min(1, Math.max(0.28, absLong / 4.2)) / (1 + absLong * 0.036) * lockSteerMult
+      : h.turn * Math.min(1, Math.max(0.38, absLong / 3.6)) / (1 + absLong * 0.036) * lockSteerMult
     const driftTurn = input.handbrake && !helicopter ? 1.38 : 1
     const steerWithAxle = clamp(input.steer + (absLong > 2 ? data.axleBias : 0), -1, 1)
     v.heading -= steerWithAxle * turnSpeed * (helicopter ? 1 : forwardSign) * driftTurn * dt
@@ -1134,6 +1159,7 @@ export class VehicleSystem {
           this.worldColliders,
           v.velocity,
           helicopter,
+          this.scratchCollisionResult,
         )
         if (collision.hit && collision.impactSpeed > 3.5 && data.impactCooldown <= 0) {
           this.damage(v, (collision.impactSpeed - 3.5) * 1.55)
@@ -1152,8 +1178,8 @@ export class VehicleSystem {
           v.velocity.z *= -0.12
           if (impact > 3 && data.impactCooldown <= 0) {
             this.damage(v, (impact - 3) * 1.8)
-            const noseContact = v.root.position.clone().addScaledVector(this.scratchForward, h.length)
-            this.deformAt(v, noseContact, impact)
+            this.scratchNoseContact.copy(v.root.position).addScaledVector(this.scratchForward, h.length)
+            this.deformAt(v, this.scratchNoseContact, impact)
             data.impactCooldown = 0.5
           }
         }
@@ -1163,9 +1189,19 @@ export class VehicleSystem {
     v.speed = v.velocity.x * this.scratchForward.x + v.velocity.z * this.scratchForward.z
   }
 
+  private sharedEffectMat(color: string, opacity: number): THREE.MeshBasicMaterial {
+    const key = `${color}:${opacity.toFixed(2)}`
+    let mat = this.effectMaterials.get(key)
+    if (!mat) {
+      mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false })
+      this.effectMaterials.set(key, mat)
+    }
+    return mat
+  }
+
   private emitSparks(origin: THREE.Vector3, count: number): void {
     for (let i = 0; i < count && this.particles.length < PARTICLE_LIMIT; i += 1) {
-      const material = new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? '#ffe57f' : '#ff9642', transparent: true, opacity: 0.95, depthWrite: false })
+      const material = this.sharedEffectMat(i % 2 === 0 ? '#ffe57f' : '#ff9642', 0.9)
       const mesh = new THREE.Mesh(this.particleGeometry, material)
       mesh.userData.vehicleEffect = true
       mesh.position.copy(origin)
@@ -1179,14 +1215,15 @@ export class VehicleSystem {
         baseSize: 0.08,
         gravity: -12,
         spin: new THREE.Vector3(),
-        disposableMaterial: true,
+        disposableMaterial: false,
+        isSharedEffect: true,
       })
     }
   }
 
   private emitTireSmoke(v: Vehicle, data: VehicleParts): void {
     if (this.particles.length >= PARTICLE_LIMIT) return
-    const mat = new THREE.MeshBasicMaterial({ color: '#e6eaed', transparent: true, opacity: 0.42, depthWrite: false })
+    const mat = this.sharedEffectMat('#e6eaed', 0.36)
     const mesh = new THREE.Mesh(this.particleGeometry, mat)
     mesh.userData.vehicleEffect = true
     const side = Math.random() < 0.5 ? -data.handling.width * 0.85 : data.handling.width * 0.85
@@ -1210,7 +1247,8 @@ export class VehicleSystem {
       baseSize: size,
       gravity: 0.15,
       spin: new THREE.Vector3(),
-      disposableMaterial: true,
+      disposableMaterial: false,
+      isSharedEffect: true,
     })
   }
 
@@ -1285,12 +1323,12 @@ export class VehicleSystem {
         other.velocity.x -= nx * impulse * oShare
         other.velocity.z -= nz * impulse * oShare
         if (closing > 3 && data.impactCooldown <= 0 && otherData.impactCooldown <= 0) {
-          const contact = v.root.position.clone().lerp(other.root.position, 0.5)
-          contact.y += 0.65
+          this.scratchCollideContact.copy(v.root.position).lerp(other.root.position, 0.5)
+          this.scratchCollideContact.y += 0.65
           this.damage(v, (closing - 3) * 1.45 * vShare * 2)
           this.damage(other, (closing - 3) * 1.25 * oShare * 2)
-          this.deformAt(v, contact, closing)
-          this.deformAt(other, contact, closing)
+          this.deformAt(v, this.scratchCollideContact, closing)
+          this.deformAt(other, this.scratchCollideContact, closing)
           data.impactCooldown = otherData.impactCooldown = 0.55
         }
       }
@@ -1368,12 +1406,7 @@ export class VehicleSystem {
 
   private emitNitroFlame(v: Vehicle, data: VehicleParts): void {
     if (this.particles.length >= PARTICLE_LIMIT) return
-    const mat = new THREE.MeshBasicMaterial({
-      color: Math.random() < 0.6 ? '#4de8ff' : '#ff9f43',
-      transparent: true,
-      opacity: 0.9,
-      depthWrite: false,
-    })
+    const mat = this.sharedEffectMat(Math.random() < 0.6 ? '#4de8ff' : '#ff9f43', 0.88)
     const mesh = new THREE.Mesh(this.particleGeometry, mat)
     mesh.userData.vehicleEffect = true
     const fwdX = -Math.sin(v.heading)
@@ -1393,7 +1426,8 @@ export class VehicleSystem {
       baseSize: 0.16,
       gravity: 0.2,
       spin: new THREE.Vector3(),
-      disposableMaterial: true,
+      disposableMaterial: false,
+      isSharedEffect: true,
     })
   }
 
@@ -1448,19 +1482,19 @@ export class VehicleSystem {
 
   private emitParticle(v: Vehicle, fire: boolean): void {
     if (this.particles.length >= PARTICLE_LIMIT) return
-    const material = new THREE.MeshBasicMaterial({ color: fire ? (Math.random() < 0.5 ? '#ffbb33' : '#ff5422') : '#2e333a', transparent: true, opacity: fire ? 0.88 : 0.62, depthWrite: false })
+    const material = this.sharedEffectMat(fire ? (Math.random() < 0.5 ? '#ffbb33' : '#ff5422') : '#2e333a', fire ? 0.82 : 0.52)
     const mesh = new THREE.Mesh(this.particleGeometry, material)
     mesh.userData.vehicleEffect = true
-    const forward = new THREE.Vector3(-Math.sin(v.heading), 0, -Math.cos(v.heading))
+    this.scratchForward.set(-Math.sin(v.heading), 0, -Math.cos(v.heading))
     const offset = v.type === 'boat' ? 0.2 : 1.15
-    mesh.position.copy(v.root.position).addScaledVector(forward, offset)
+    mesh.position.copy(v.root.position).addScaledVector(this.scratchForward, offset)
     mesh.position.y += v.type === 'helicopter' ? 1.7 : 1.05
     mesh.position.x += (Math.random() - 0.5) * 0.45
     mesh.position.z += (Math.random() - 0.5) * 0.45
     const size = fire ? 0.22 : 0.28
     mesh.scale.setScalar(size)
     this.scene.add(mesh)
-    this.particles.push({ mesh, velocity: new THREE.Vector3(v.velocity.x * 0.15 + (Math.random() - 0.5) * 0.5, fire ? 1.5 : 1.0, v.velocity.z * 0.15 + (Math.random() - 0.5) * 0.5), age: 0, life: fire ? 0.55 : 1.8, baseSize: size, gravity: fire ? 0.5 : 0.2, spin: new THREE.Vector3(), disposableMaterial: true })
+    this.particles.push({ mesh, velocity: new THREE.Vector3(v.velocity.x * 0.15 + (Math.random() - 0.5) * 0.5, fire ? 1.5 : 1.0, v.velocity.z * 0.15 + (Math.random() - 0.5) * 0.5), age: 0, life: fire ? 0.55 : 1.8, baseSize: size, gravity: fire ? 0.5 : 0.2, spin: new THREE.Vector3(), disposableMaterial: false, isSharedEffect: true })
   }
 
   private breakOff(v: Vehicle, panel: THREE.Object3D): void {
@@ -1493,10 +1527,13 @@ export class VehicleSystem {
       p.mesh.rotation.x += p.spin.x * dt
       p.mesh.rotation.y += p.spin.y * dt
       p.mesh.rotation.z += p.spin.z * dt
-      if (p.disposableMaterial) {
+      if (p.disposableMaterial || p.isSharedEffect) {
         const t = p.age / p.life
-        p.mesh.scale.setScalar(p.baseSize * (1 + t * 2.4))
-        ;(p.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.65
+        const growth = t < 0.7 ? 1 + t * 2.2 : Math.max(0.02, (1 - t) / 0.3 * 2.5)
+        p.mesh.scale.setScalar(p.baseSize * growth)
+        if (p.disposableMaterial) {
+          ;(p.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.65
+        }
       } else {
         if (p.mesh.position.y < 0.12) {
           p.mesh.position.y = 0.12

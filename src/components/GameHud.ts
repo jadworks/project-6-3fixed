@@ -8,6 +8,7 @@ import { CombatHud, type CombatHudCallbacks, type CombatHudState } from './Comba
 import { SmartphoneHud, type SmartphoneCallbacks, type SmartphoneState } from './SmartphoneHud'
 import { resolvePatrolAiState, type ApbHudIntel, type PatrolAiState } from '../game/policeKnowledge'
 import { MISSIONS_CATALOG, type MissionHudTracker, type MissionOutcome } from '../game/missionLogic'
+import { MinimapCanvas } from './MinimapCanvas'
 
 export type HudDrawerAction = {
   id: string
@@ -40,6 +41,7 @@ export type HudState = {
   x: number
   z: number
   heading: number
+  playerHeading?: number
   prompt: string
   weather: string
   target: { x: number; z: number } | null
@@ -249,6 +251,7 @@ export class GameHud {
   private outcomeTimer: number | undefined
   private padFocusIndex = 0
   readonly gamePanel: HTMLElement
+  private readonly minimap: MinimapCanvas
 
   constructor(root: HTMLElement, private readonly callbacks: HudCallbacks) {
     this.element = document.createElement('div')
@@ -256,6 +259,9 @@ export class GameHud {
     this.element.innerHTML = this.template()
     this.element.querySelector('.vbn-map-legend')?.insertAdjacentHTML('beforeend', '<p class="vbn-map-symbol-key">◆ OBJECTIVE · ◎ WAYPOINT · ■ SAFEHOUSE</p>')
     root.replaceChildren(this.element)
+
+    const minimapMount = this.element.querySelector<HTMLElement>('[data-minimap-canvas-mount]')!
+    this.minimap = new MinimapCanvas(minimapMount)
 
     const wantedMount = this.element.querySelector<HTMLElement>('[data-wanted-mount]')!
     this.wantedHud = new WantedHUD(wantedMount)
@@ -653,10 +659,27 @@ export class GameHud {
     this.element.querySelectorAll<HTMLElement>('[data-prompt-wrap]').forEach(el => { el.hidden = !state.prompt })
     const x = Math.max(3, Math.min(97, (number(state.x) + 380) / 760 * 100))
     const z = Math.max(3, Math.min(97, (number(state.z) + 380) / 760 * 100))
+    const headingRad = number(state.heading)
+    const headingDeg = (headingRad * 180) / Math.PI
+    this.element.querySelectorAll<HTMLElement>('.vbn-minimap-compass').forEach(el => {
+      el.style.transform = `rotate(${headingDeg.toFixed(1)}deg)`
+      el.style.setProperty('--compass-inv', `${(-headingDeg).toFixed(1)}deg`)
+    })
+    this.minimap.render(state)
+
+    const wp = state.customWaypoint ?? null
+    const clearWpBtn = this.element.querySelector<HTMLButtonElement>('[data-action="clear-waypoint"]')
+    if (clearWpBtn) clearWpBtn.hidden = !wp
+    const wpDistM = wp ? Math.round(Math.hypot(wp.x - number(state.x), wp.z - number(state.z))) : 0
+    this.text('waypoint-dist', wp ? `WAYPOINT: ${wpDistM}m` : 'CLICK MAP TO PIN WAYPOINT')
+
+    if (this.view !== 'map') return
+
+    const playerArrowHeading = number(state.playerHeading ?? state.heading)
     this.element.querySelectorAll<HTMLElement>('.vbn-map-player').forEach(el => {
       el.style.left = `${x}%`
       el.style.top = `${z}%`
-      el.style.setProperty('--heading', `${-number(state.heading)}rad`)
+      el.style.setProperty('--heading', `${-playerArrowHeading}rad`)
     })
     const place = (el: HTMLElement, point: { x: number; z: number }): void => {
       el.style.left = `${Math.max(3, Math.min(97, (number(point.x) + 380) / 760 * 100))}%`
@@ -667,15 +690,10 @@ export class GameHud {
       if (state.target) place(el, state.target)
     })
 
-    const wp = state.customWaypoint ?? null
     this.element.querySelectorAll<HTMLElement>('.vbn-map-waypoint').forEach(el => {
       el.hidden = !wp
       if (wp) place(el, wp)
     })
-    const clearWpBtn = this.element.querySelector<HTMLButtonElement>('[data-action="clear-waypoint"]')
-    if (clearWpBtn) clearWpBtn.hidden = !wp
-    const wpDistM = wp ? Math.round(Math.hypot(wp.x - number(state.x), wp.z - number(state.z))) : 0
-    this.text('waypoint-dist', wp ? `WAYPOINT: ${wpDistM}m` : 'CLICK MAP TO PIN WAYPOINT')
 
     const navTarget = state.target ?? wp
     const routeSvgMarkup = navTarget
@@ -1132,7 +1150,15 @@ export class GameHud {
           <button type="button" class="vbn-outcome-close" data-action="dismiss-outcome" aria-label="Dismiss mission outcome">OK</button>
         </div>
         <div class="vbn-game-bottom-left">
-          <div class="vbn-minimap-frame"><div class="vbn-minimap">${mapArt()}</div></div>
+          <div class="vbn-minimap-frame" data-minimap-radar>
+            <div class="vbn-minimap-compass" aria-hidden="true">
+              <span class="vbn-compass-dir is-n">N</span>
+              <span class="vbn-compass-dir is-e">E</span>
+              <span class="vbn-compass-dir is-s">S</span>
+              <span class="vbn-compass-dir is-w">W</span>
+            </div>
+            <div class="vbn-minimap" data-minimap-canvas-mount></div>
+          </div>
           <div class="vbn-map-caption"><div><small>CURRENT DISTRICT</small><strong data-value="district">VICE BAY</strong></div><button class="vbn-icon-btn" type="button" data-action="map" aria-label="Open city map">${icons.map}</button></div>
         </div>
         <div class="vbn-prompt" data-prompt-wrap hidden><span class="vbn-prompt-accent"></span><span data-value="prompt"></span></div>

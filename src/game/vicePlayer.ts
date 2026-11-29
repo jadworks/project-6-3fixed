@@ -4,6 +4,15 @@ import { tuning } from './tuning'
 import type { WeaponCategoryId } from './weapons'
 import type { OutfitSpec } from './policeKnowledge'
 import type { WorldCollider } from './viceWorld'
+import {
+  createFocusState,
+  grantFocusBonus,
+  resetFocus,
+  stepFocus,
+  toggleFocus,
+  type FocusConfig,
+  type FocusState,
+} from './gta6Systems'
 
 const material = (color: number, roughness = 0.86, metalness = 0.08) =>
   new THREE.MeshStandardMaterial({ color, roughness, metalness })
@@ -87,6 +96,7 @@ export class VicePlayer {
     coverBehindCar: false,
     carDoorShieldHp: 100,
   }
+  focusState: FocusState = createFocusState(100)
   upgrade = 0
 
   constructor(spawn: THREE.Vector3) {
@@ -168,6 +178,46 @@ export class VicePlayer {
   setHolstered(holstered: boolean): void {
     this.holstered = holstered
     this.weaponGroup.visible = !holstered
+  }
+
+  get focus(): number {
+    return this.focusState.focus
+  }
+
+  get maxFocus(): number {
+    return this.focusState.maxFocus
+  }
+
+  get isFocusActive(): boolean {
+    return this.focusState.active
+  }
+
+  get isFocusCooldown(): boolean {
+    return this.focusState.cooldownTimer > 0
+  }
+
+  setFocus(amount: number): void {
+    this.focusState = createFocusState(amount)
+  }
+
+  toggleFocus(force?: boolean, cfg?: FocusConfig): boolean {
+    return toggleFocus(this.focusState, force, cfg)
+  }
+
+  stepFocus(
+    dt: number,
+    opts: { paused?: boolean; wheelOpen?: boolean; contextualAimSlow?: boolean },
+    cfg?: FocusConfig,
+  ): { timeScale: number; depletedNow: boolean } {
+    return stepFocus(this.focusState, dt, opts, cfg)
+  }
+
+  grantFocusBonus(amount: number): number {
+    return grantFocusBonus(this.focusState, amount)
+  }
+
+  resetFocus(): void {
+    resetFocus(this.focusState)
   }
 
   /** Dynamically sculpt player silhouette based on San Andreas Muscle & Fat RPG stats (0..100). */

@@ -49,16 +49,10 @@ import {
   LOADOUT_LIMITS,
   PartnerWingman,
   bondBonusMultipliers,
-  createFocusState,
   getConductTier,
-  grantFocusBonus,
   isHandgunWeapon,
   isLongGunWeapon,
-  resetFocus,
   resolveNpcDialogue,
-  stepFocus,
-  toggleFocus,
-  type FocusState,
   type NpcDialogueTone,
   type ProtagonistId,
 } from './gta6Systems'
@@ -456,7 +450,6 @@ export class ViceGame extends ViceSessionBase {
   private crankSoundCooldown = 0
   private fuelNoticeCooldown = 0
   private prevBoostActive = false
-  private focusState: FocusState = createFocusState(100)
   private activeStoreCategory = 'all'
   private customWaypoint: THREE.Vector3 | null = null
   private wasInsideAnyStore = false
@@ -480,6 +473,17 @@ export class ViceGame extends ViceSessionBase {
   private currentUser: User | null = null
   private peakWanted = 0
   private turfIncomeAccum = 0
+  private readonly _camDesired = new THREE.Vector3()
+  private readonly _fireStart = new THREE.Vector3()
+  private readonly _camDir = new THREE.Vector3()
+  private readonly _aimTarget = new THREE.Vector3()
+  private readonly _pelletDir = new THREE.Vector3()
+  private readonly _tracerEnd = new THREE.Vector3()
+  private readonly _targetTo = new THREE.Vector3()
+  private readonly _targetCenter = new THREE.Vector3()
+  private readonly _intimidateDir = new THREE.Vector3()
+  private readonly _staggerDir = new THREE.Vector3()
+  private readonly _prevPlayerPos = new THREE.Vector3()
   private readonly onOnline = () => {
     if (this.currentUser) {
       void flushPendingCloudSync(this.currentUser, this.save).then(res => {
@@ -821,7 +825,7 @@ export class ViceGame extends ViceSessionBase {
     if (this.save.heat) {
       this.heat.restoreFromSave(this.save.heat)
     }
-    this.focusState = createFocusState(this.save.focus ?? 100)
+    this.player.setFocus(this.save.focus ?? 100)
     this.player.setPhysique(this.rpg.muscle, this.rpg.fat)
     const lead: ProtagonistId = this.save.protagonist === 'lucia' ? 'lucia' : 'jason'
     this.save.protagonist = lead
@@ -1166,6 +1170,7 @@ export class ViceGame extends ViceSessionBase {
     this.applyStoreItemEffect(res.item)
     this.carriedStoreItem = null
     this.audio.phoneTone('beep')
+    this.ui.toast(`PAID $${finalPrice} AT CAISSE — ${res.item.label.toUpperCase()}`)
     this.persist()
     return true
   }
@@ -1175,7 +1180,7 @@ export class ViceGame extends ViceSessionBase {
     if (act.type === 'heal') {
       this.save.health = Math.min(100, this.save.health + act.hp)
       this.rpg.eatMeal(act.hunger)
-      if (act.focus) grantFocusBonus(this.focusState, act.focus)
+      if (act.focus) this.player.grantFocusBonus(act.focus)
       if (act.stamina) { this.rpg.stamina = 100; this.rpg.exhausted = false }
       this.audio.phoneTone('hotdog')
       this.ui.toast(`${item.label}: +${act.hp} HP & +${act.hunger} HUNGER`)
@@ -1417,14 +1422,14 @@ export class ViceGame extends ViceSessionBase {
   }
 
   private handleFocusToggle(): void {
-    const prev = this.focusState.active
-    const engaged = toggleFocus(this.focusState)
+    const prev = this.player.isFocusActive
+    const engaged = this.player.toggleFocus()
     if (engaged) {
       this.ui.toast('FOCUS SLOW-MO ENGAGED')
     } else if (prev) {
       this.ui.toast('FOCUS NORMAL')
-    } else if (this.focusState.cooldownTimer > 0) {
-      this.ui.toast(`FOCUS RECHARGING (${this.focusState.cooldownTimer.toFixed(1)}S)`)
+    } else if (this.player.isFocusCooldown) {
+      this.ui.toast(`FOCUS RECHARGING (${this.player.focusState.cooldownTimer.toFixed(1)}S)`)
     } else {
       this.ui.toast('FOCUS TOO LOW')
     }
@@ -1489,10 +1494,11 @@ export class ViceGame extends ViceSessionBase {
   private damageMissionTargetsRay(origin: THREE.Vector3, dir: THREE.Vector3, range: number, damage: number): { hit: boolean; killed: boolean } {
     let hit = false
     let killed = false
-    const toTarget = new THREE.Vector3()
+    const toTarget = this._targetTo
+    const center = this._targetCenter
     for (const t of this.missionTargets) {
       if (!t.alive) continue
-      const center = new THREE.Vector3(t.mesh.position.x, 1.15, t.mesh.position.z)
+      center.set(t.mesh.position.x, 1.15, t.mesh.position.z)
       toTarget.subVectors(center, origin)
       const proj = toTarget.dot(dir)
       if (proj < 0 || proj > range) continue
@@ -1519,7 +1525,7 @@ export class ViceGame extends ViceSessionBase {
     this.save.rpgStats = state.rpgStats
     this.save.weaponArsenal = state.weaponArsenal
     this.save.capturedTurfs = state.capturedTurfs
-    this.save.focus = Math.round(this.focusState.focus)
+    this.save.focus = Math.round(this.player.focus)
     this.lastSavedPos.copy(this.player.root.position)
     this.lastSavedWanted = this.heat.wanted
     this.lastSavedWeapon = this.arsenal.equippedId
@@ -1739,7 +1745,7 @@ export class ViceGame extends ViceSessionBase {
         if (t.hp <= 0) {
           t.alive = false
           this.world.scene.remove(t.mesh)
-          grantFocusBonus(this.focusState, 12)
+          this.player.grantFocusBonus(12)
         }
       }
     }
@@ -1777,13 +1783,14 @@ export class ViceGame extends ViceSessionBase {
     this.shotCooldown = isBrawl ? 0.34 : spec.fireInterval
     this.weaponHotTimer = isBrawl ? 1.1 : 2.6
 
-    const start = this.player.root.position.clone().add(new THREE.Vector3(0, 1.62, 0))
-    const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize()
+    const start = this._fireStart.copy(this.player.root.position)
+    start.y += 1.62
+    const camDir = this._camDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize()
     const maxAimRange = Math.max(24, spec.range + 18)
     const worldDist = worldRayDistance(this.camera.position, camDir, this.world.colliders, maxAimRange)
     const lifeDist = this.life.raycastTargetDistance(this.camera.position, camDir, maxAimRange)
     const aimDist = Math.max(4.5, Math.min(worldDist, lifeDist))
-    const aimTarget = this.camera.position.clone().addScaledVector(camDir, aimDist)
+    const aimTarget = this._aimTarget.copy(this.camera.position).addScaledVector(camDir, aimDist)
     const baseDir = aimTarget.sub(start).normalize()
 
     if (isBrawl) {
@@ -1859,7 +1866,7 @@ export class ViceGame extends ViceSessionBase {
     const dmgBoost = 1 + (this.partner.active ? bondBonusMultipliers(this.save.partnerBond ?? 32).damageBoost : 0)
 
     for (let i = 0; i < spec.pellets; i += 1) {
-      const dir = baseDir.clone()
+      const dir = this._pelletDir.copy(baseDir)
       dir.x += (Math.random() - 0.5) * spread * 2
       dir.y += (Math.random() - 0.5) * spread * 1.4
       dir.z += (Math.random() - 0.5) * spread * 2
@@ -1908,7 +1915,7 @@ export class ViceGame extends ViceSessionBase {
         }
       }
 
-      const end = start.clone().addScaledVector(dir, Math.min(range, hit ? 30 : Math.min(60, spec.range)))
+      const end = this._tracerEnd.copy(start).addScaledVector(dir, Math.min(range, hit ? 30 : Math.min(60, spec.range)))
       if (hit || range < spec.range) {
         this.life.emitBurst(end, '#ffe08a', 5)
       }
@@ -1926,7 +1933,7 @@ export class ViceGame extends ViceSessionBase {
       this.audio.hitmarker(hmKind === 'nonlethal' ? 'normal' : hmKind)
       if (anyKilled) {
         this.save.conductScore = THREE.MathUtils.clamp((this.save.conductScore ?? 0) - 4, -100, 100)
-        grantFocusBonus(this.focusState, 12)
+        this.player.grantFocusBonus(12)
       }
       const promo = this.rpg.recordWeaponHit(hitCritical, anyKilled)
       if (promo.tierPromoted) {
@@ -2226,7 +2233,7 @@ export class ViceGame extends ViceSessionBase {
 
     const activePreFocus = this.vehicles.active
     const preAiming = this.mode === 'playing' && !activePreFocus && !this.taxiRide && !this.wheelOpen && !this.phoneOpen && (this.aimingRightMouse || this.input.held('aim'))
-    const focusStep = stepFocus(this.focusState, dt, {
+    const focusStep = this.player.stepFocus(dt, {
       paused: this.mode !== 'playing',
       wheelOpen: this.wheelOpen,
       contextualAimSlow: preAiming && this.arsenal.current.category === 'precision',
@@ -2457,7 +2464,7 @@ export class ViceGame extends ViceSessionBase {
       } else {
         this.prevBoostActive = false
         swimming = this.world.surfaceAt(this.player.root.position.x, this.player.root.position.z) === 'water'
-        const previous = this.player.root.position.clone()
+        const previous = this._prevPlayerPos.copy(this.player.root.position)
         const supportY = swimming ? 0 : supportHeightAt(previous.x, previous.z, previous.y, this.world.colliders, this.world.ramps, 0)
         const canSprint = this.input.held('sprint') && !this.rpg.exhausted
         let jumpPressed = this.input.consume('jump')
@@ -2473,8 +2480,8 @@ export class ViceGame extends ViceSessionBase {
         if (trafficHit) { this.player.stagger(trafficHit.direction, trafficHit.force * .65); this.save.health = Math.max(0, this.save.health - trafficHit.force * 1.2); this.hitCooldown = 1; this.audio.impact() }
         this.vehicles.update(simDt, { throttle: 0, steer: 0, handbrake: false }, (x, z) => this.world.surfaceAt(x, z))
         if ((aiming && !unarmedActive) || this.weaponHotTimer > 0 || canSprint) {
-          const aimDir = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize()
-          if (this.life.intimidateWitnesses(this.player.root.position, aimDir, (aiming && !unarmedActive) || this.weaponHotTimer > 0)) {
+          this._intimidateDir.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize()
+          if (this.life.intimidateWitnesses(this.player.root.position, this._intimidateDir, (aiming && !unarmedActive) || this.weaponHotTimer > 0)) {
             this.ui.toast('WITNESS INTIMIDATED — 911 CALL CANCELLED')
           }
         }
@@ -2521,7 +2528,7 @@ export class ViceGame extends ViceSessionBase {
       this.wasInsideAnyStore = insideAnyStore
 
       if (active && this.input.held('jump') && Math.abs(active.speed) > 10) {
-        grantFocusBonus(this.focusState, simDt * 4)
+        this.player.grantFocusBonus(simDt * 4)
       }
 
       const bondBonuses = bondBonusMultipliers(this.save.partnerBond ?? 32)
@@ -2741,7 +2748,7 @@ export class ViceGame extends ViceSessionBase {
         this.audio.dispatchRadio(this.heat.wanted)
         this.persist()
       } else if (heatStep.starDropped) {
-        grantFocusBonus(this.focusState, 15)
+        this.player.grantFocusBonus(15)
         this.ui.toast(this.heat.wanted === 0 ? 'HEAT CLEARED — COAST IS CLEAR' : 'HEAT COOLED DOWN')
         this.persist()
       }
@@ -2784,7 +2791,8 @@ export class ViceGame extends ViceSessionBase {
         }
         this.save.health = Math.max(0, this.save.health - harm); this.hitCooldown = .35
         if (!this.vehicles.active && !this.player.cover.active) {
-          this.player.stagger(new THREE.Vector3(Math.random() - .5, 0, Math.random() - .5).normalize(), 2)
+          this._staggerDir.set(Math.random() - .5, 0, Math.random() - .5).normalize()
+          this.player.stagger(this._staggerDir, 2)
         }
       }
       if (this.save.health <= 0) {
@@ -2804,8 +2812,8 @@ export class ViceGame extends ViceSessionBase {
         this.taxiRide = null; this.carriedStoreItem = null; this.heat.reset(); this.knowledge.reset(); this.turf.dismissSquad(); this.closeDrawer()
         this.clearActiveRide(this.world.spawn, this.world.spawn)
         this.save.health = 100
-        this.rpg.stamina = 100; this.rpg.exhausted = false; this.playerArmor = 0
-        resetFocus(this.focusState)
+        this.rpg.stamina = 100; this.rpg.exhausted = false; this.rpg.hunger = Math.max(this.rpg.hunger, 88); this.playerArmor = 0
+        this.player.resetFocus()
         this.ui.toast(`WASTED — LOST $${(penalty.lostCash + penalty.lostLoot).toLocaleString()} POCKET/LOOT · BANK PROTECTED ($${penalty.bankProtected.toLocaleString()})`)
         this.persist()
       }
@@ -2903,8 +2911,8 @@ export class ViceGame extends ViceSessionBase {
       )
     } else {
       const distance = this.vehicles.active ? 11.5 + Math.min(2.5, speed * .035) : aiming ? CONFIG.camera.distance - 0.6 : CONFIG.camera.distance + 1.4
-      const desired = new THREE.Vector3(focus.x + Math.sin(targetYaw) * distance, focus.y + (aiming ? 3.8 : 4.8) + this.pitch * 5, focus.z + Math.cos(targetYaw) * distance)
-      this.camera.position.lerp(desired, 1 - Math.exp(-Math.max(2, CONFIG.camera.follow) * dt))
+      this._camDesired.set(focus.x + Math.sin(targetYaw) * distance, focus.y + (aiming ? 3.8 : 4.8) + this.pitch * 5, focus.z + Math.cos(targetYaw) * distance)
+      this.camera.position.lerp(this._camDesired, 1 - Math.exp(-Math.max(2, CONFIG.camera.follow) * dt))
       const targetFov = this.vehicles.active
         ? 59 + Math.min(4, speed * .08) + (this.vehicles.active.boostActive ? 5 : 0)
         : aiming ? spec.adsFov : CONFIG.camera.fov
@@ -2961,9 +2969,9 @@ export class ViceGame extends ViceSessionBase {
       weaponAmmoText: this.holstered ? 'CONCEALED' : spec.fireMode === 'melee' ? 'MELEE' : `${ammoInfo.mag} / ${ammoInfo.reserve}`,
       stamina: this.rpg.stamina,
       staminaExhausted: this.rpg.exhausted,
-      focusGauge: this.focusState.focus,
-      focusActive: this.focusState.active,
-      focusCooldown: this.focusState.cooldownTimer > 0,
+      focusGauge: this.player.focus,
+      focusActive: this.player.isFocusActive,
+      focusCooldown: this.player.isFocusCooldown,
       protagonist,
       partnerActive: this.partner.active,
       partnerBond: this.save.partnerBond ?? 32,
@@ -3017,6 +3025,7 @@ export class ViceGame extends ViceSessionBase {
       x: focus.x,
       z: focus.z,
       heading: this.yaw,
+      playerHeading: this.vehicles.active ? this.vehicles.active.heading : this.player.root.rotation.y,
       prompt,
       weather: this.save.weather,
       target: this.missions.target ? { x: this.missions.target.x, z: this.missions.target.z } : null,
@@ -3099,8 +3108,8 @@ export class ViceGame extends ViceSessionBase {
       rpg: this.rpg.getHudState(),
       homieCount: this.turf.recruitedCount,
       turfWar: activeWar ? { zoneName: activeWar.name, wave: activeWar.wave, totalWaves: activeWar.totalWaves, remaining: activeWar.remainingEnemies } : null,
-      focusGauge: this.focusState.focus,
-      focusActive: this.focusState.active,
+      focusGauge: this.player.focus,
+      focusActive: this.player.isFocusActive,
       protagonist,
       conductTier,
       conductScore,
@@ -3120,7 +3129,7 @@ export class ViceGame extends ViceSessionBase {
       masked: this.knowledge.masked,
       inCover: this.player.cover.active,
       aiming,
-      focusActive: this.focusState.active,
+      focusActive: this.player.isFocusActive,
       wheelOpen: this.wheelOpen,
       phoneOpen: this.phoneOpen,
     })

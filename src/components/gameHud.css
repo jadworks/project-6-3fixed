@@ -93,9 +93,16 @@
 .vbn-armor-track i { display: block; width: 0%; height: 100%; background: #4da6ff; transition: width .2s ease; }
 .vbn-ammo { min-width: 69px; padding-left: 10px; border-left: 1px solid #53616a; }
 .vbn-ammo strong { font-size: 15px; }
-.vbn-game-bottom-left { position: absolute; left: 3%; bottom: 28px; width: 175px; filter: drop-shadow(0 3px 8px rgba(0,0,0,.5)); }
-.vbn-minimap-frame { position: relative; padding: 4px; border: 1px solid rgba(225,244,240,.56); background: rgba(9,14,20,.92); }
-.vbn-minimap { position: relative; height: 137px; overflow: hidden; }
+.vbn-game-bottom-left { position: absolute; left: 3%; bottom: 24px; width: 174px; display: flex; flex-direction: column; align-items: center; gap: 14px; filter: drop-shadow(0 4px 12px rgba(0,0,0,.58)); }
+.vbn-minimap-frame { position: relative; width: 158px; height: 158px; padding: 5px; border-radius: 50%; border: 2px solid rgba(225,244,240,.62); background: radial-gradient(circle at center, rgba(11,18,26,.94) 64%, rgba(7,12,18,.98) 100%); box-shadow: 0 8px 24px rgba(0,0,0,.62), inset 0 0 12px rgba(119,230,231,.12); }
+.vbn-minimap-compass { position: absolute; inset: -11px; border-radius: 50%; pointer-events: none; z-index: 4; transition: transform .08s linear; }
+.vbn-compass-dir { position: absolute; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: rgba(9,15,22,.94); border: 1px solid rgba(225,244,240,.38); color: #dce8ee; font-size: 9px; font-weight: 900; letter-spacing: 0; line-height: 1; transform: translate(-50%,-50%) rotate(var(--compass-inv, 0deg)); }
+.vbn-compass-dir.is-n { left: 50%; top: 2px; border-color: var(--vbn-pink); color: #fff; background: rgba(34,12,24,.96); }
+.vbn-compass-dir.is-e { left: calc(100% - 2px); top: 50%; }
+.vbn-compass-dir.is-s { left: 50%; top: calc(100% - 2px); }
+.vbn-compass-dir.is-w { left: 2px; top: 50%; }
+.vbn-minimap { position: relative; width: 100%; height: 100%; border-radius: 50%; overflow: hidden; background: #0e1722; }
+.vbn-minimap-canvas { display: block; width: 100%; height: 100%; border-radius: 50%; }
 .vbn-map-art { position: absolute; inset: 0; stroke: none !important; }
 .vbn-map-corner { position: absolute; top: 10px; right: 10px; color: white; font-size: 9px; font-weight: 900; }
 .vbn-map-marker { position: absolute; width: 9px; height: 9px; border: 2px solid #101923; border-radius: 50%; transform: translate(-50%,-50%); box-shadow: 0 0 0 1px currentColor, 0 0 9px currentColor; background: currentColor; }
@@ -103,9 +110,9 @@
 .vbn-marker-downtown { left: 39%; top: 26%; color: var(--vbn-cyan); }
 .vbn-marker-port { left: 43%; top: 77%; color: var(--vbn-yellow); }
 .vbn-marker-wetlands { left: 19%; top: 63%; color: #9dd49f; }
-.vbn-map-player { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; z-index: 2; transform: translate(-50%,-50%) rotate(var(--heading, 0rad)); filter: drop-shadow(0 1px 3px #000); }
-.vbn-map-player i { display: block; width: 100%; height: 100%; background: #fff; clip-path: polygon(50% 0, 100% 94%, 50% 72%, 0 94%); }
-.vbn-map-caption { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 9px 8px 8px; background: rgba(9,15,22,.93); text-align: left; }
+.vbn-map-player { position: absolute; left: 50%; top: 50%; width: 13px; height: 13px; z-index: 5; transform: translate(-50%,-50%) rotate(var(--heading, 0rad)); filter: drop-shadow(0 1px 3px #000) drop-shadow(0 0 5px rgba(255,61,154,.65)); }
+.vbn-map-player i { display: block; width: 100%; height: 100%; background: #ff3d9a; clip-path: polygon(50% 0, 100% 94%, 50% 72%, 0 94%); }
+.vbn-map-caption { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; padding: 7px 9px; border: 1px solid rgba(225,244,240,.22); border-radius: 6px; background: rgba(9,15,22,.9); text-align: left; }
 .vbn-map-caption strong { display: block; overflow: hidden; color: white; font-size: 11px; font-weight: 900; text-overflow: ellipsis; white-space: nowrap; text-transform: uppercase; }
 .vbn-icon-btn, .vbn-close { display: grid; place-items: center; width: 32px; height: 32px; padding: 7px; border: 1px solid rgba(164,187,187,.45); background: rgba(15,25,32,.8); color: var(--vbn-cyan); }
 .vbn-icon-btn:hover, .vbn-close:hover { border-color: var(--vbn-cyan); }
@@ -174,7 +181,7 @@
 .vbn-dot { width: 8px; height: 8px; flex: 0 0 auto; margin-top: 3px; border-radius: 50%; background: currentColor; box-shadow: 0 0 7px currentColor; }
 .vbn-dot.pink { color: var(--vbn-pink); }.vbn-dot.cyan { color: var(--vbn-cyan); }.vbn-dot.yellow { color: var(--vbn-yellow); }.vbn-dot.green { color: #9dd49f; }
 .vbn-legend-you { display: flex; align-items: center; gap: 8px; padding-top: 14px; border-top: 1px solid rgba(200,217,217,.15); font-size: 9px; font-weight: 900; letter-spacing: .12em; }
-.vbn-legend-you i { width: 10px; height: 10px; background: white; clip-path: polygon(50% 0,100% 100%,50% 75%,0 100%); }
+.vbn-legend-you i { width: 10px; height: 10px; background: #ff3d9a; clip-path: polygon(50% 0,100% 100%,50% 75%,0 100%); }
 .vbn-toast { position: absolute; z-index: 10; top: 21%; left: 50%; max-width: min(90vw, 550px); padding: 12px 19px; border-left: 3px solid var(--vbn-cyan); background: rgba(10,17,24,.96); box-shadow: 0 6px 22px #0006; font-size: 12px; font-weight: 900; opacity: 0; transform: translate(-50%,-8px); transition: opacity .2s, transform .2s; }
 .vbn-toast.is-visible { opacity: 1; transform: translate(-50%,0); }
 
@@ -208,8 +215,8 @@
   .vbn-health { width: 65px; }
   .vbn-ammo { min-width: 52px; padding-left: 6px; }
   .vbn-vitals small { font-size: 7px; }
-  .vbn-game-bottom-left { left: 3%; bottom: max(16px, env(safe-area-inset-bottom)); width: 130px; }
-  .vbn-minimap { height: 100px; }
+  .vbn-game-bottom-left { left: 3%; bottom: max(16px, env(safe-area-inset-bottom)); width: 124px; }
+  .vbn-minimap-frame { width: 112px; height: 112px; padding: 4px; }
   .vbn-map-caption { padding: 6px; }
   .vbn-map-caption small { font-size: 7px; }
   .vbn-map-caption strong { font-size: 9px; }
@@ -248,8 +255,9 @@
   .vbn-heat-track { width: 92px; }
   .vbn-apb-wrap { max-width: 185px; }
   .vbn-apb-tag { font-size: 7px; padding: 1px 4px; }
-  .vbn-game-bottom-left { width: 98px; }
-  .vbn-minimap { height: 78px; }
+  .vbn-game-bottom-left { width: 92px; }
+  .vbn-minimap-frame { width: 84px; height: 84px; padding: 3px; }
+  .vbn-compass-dir { width: 14px; height: 14px; font-size: 7px; }
   .vbn-map-caption { display: none; }
   .vbn-game-bottom-right { flex-wrap: wrap; justify-content: flex-end; max-width: calc(100% - 118px); gap: 5px; }
   .vbn-vehicle-meta { font-size: 7.5px; gap: 2px; }
@@ -441,36 +449,40 @@
 /* 25% Tactical Slow-Mo Vignette (no backdrop-filter for WebGL perf) */
 .vbn-slowmo-vignette { position: absolute; inset: 0; z-index: 4; pointer-events: none; background: radial-gradient(circle at center, rgba(16,24,36,.18) 28%, rgba(5,9,16,.78) 100%); }
 
-/* 8-Sector Radial Weapon Wheel */
-.vbn-wheel-overlay { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; pointer-events: auto; }
-.vbn-wheel-stage { width: min(500px, 92vw); padding: 14px 18px; border: 1px solid rgba(119,230,231,.35); background: rgba(9,14,22,.92); box-shadow: 0 18px 50px rgba(0,0,0,.65); }
-.vbn-wheel-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+/* 8-Sector Radial Weapon Wheel (GTA VI circular slow-mo HUD) */
+.vbn-wheel-overlay { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; pointer-events: auto; background: rgba(4,8,14,.32); }
+.vbn-wheel-stage { display: flex; flex-direction: column; align-items: center; gap: 10px; width: min(460px, 94vw); padding: 6px; border: 0; background: transparent; box-shadow: none; }
+.vbn-wheel-header { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 5px 14px; border-radius: 99px; border: 1px solid rgba(119,230,231,.32); background: rgba(9,14,22,.88); }
 .vbn-wheel-header span { font-size: 9px; font-weight: 900; letter-spacing: .16em; color: var(--vbn-cyan); }
-.vbn-wheel-header strong { font-size: 13px; font-weight: 900; letter-spacing: .14em; }
-.vbn-wheel-close { padding: 4px 8px; border: 1px solid rgba(255,255,255,.25); background: rgba(255,255,255,.06); font-size: 10px; font-weight: 900; }
-.vbn-wheel-body { position: relative; width: min(420px, 84vw); aspect-ratio: 1; margin: 0 auto; }
+.vbn-wheel-header strong { font-size: 12px; font-weight: 900; letter-spacing: .14em; color: #fff; }
+.vbn-wheel-close { padding: 3px 8px; border-radius: 99px; border: 1px solid rgba(255,255,255,.25); background: rgba(255,255,255,.06); font-size: 10px; font-weight: 900; }
+.vbn-wheel-body { position: relative; width: min(420px, 86vw); aspect-ratio: 1; margin: 0 auto; border-radius: 50%; filter: drop-shadow(0 18px 42px rgba(0,0,0,.68)); }
 .vbn-wheel-svg { width: 100%; height: 100%; stroke: none !important; }
+.vbn-wheel-outer-ring { fill: none; stroke: rgba(119,230,231,.24); stroke-width: 1.5; }
+.vbn-wheel-inner-ring { fill: rgba(8,13,20,.92); stroke: rgba(255,255,255,.22); stroke-width: 1.4; }
 .vbn-wheel-sector { cursor: pointer; pointer-events: auto; }
-.vbn-wheel-sector path { fill: rgba(20,30,44,.92); stroke: rgba(119,230,231,.32); stroke-width: 1.4; transition: fill .12s, stroke .12s; }
-.vbn-wheel-sector:hover path { fill: rgba(34,50,70,.95); stroke: var(--vbn-cyan); }
-.vbn-wheel-sector.is-active path { fill: rgba(255,75,152,.28); stroke: var(--vbn-pink); stroke-width: 2.2; }
-.vbn-wheel-num { fill: var(--vbn-yellow); font-size: 11px; font-weight: 900; text-anchor: middle; pointer-events: none; }
-.vbn-wheel-label { fill: #f4f1ea; font-size: 10px; font-weight: 900; letter-spacing: .08em; text-anchor: middle; pointer-events: none; }
-.vbn-wheel-core { position: absolute; left: 50%; top: 50%; width: 170px; transform: translate(-50%,-50%); text-align: center; pointer-events: auto; }
-.vbn-wheel-core small { display: block; color: var(--vbn-cyan); font-size: 8px; font-weight: 900; letter-spacing: .15em; }
-.vbn-wheel-core strong { display: block; margin: 1px 0; font-size: 11px; font-weight: 900; color: #fff; }
-.vbn-wheel-ammo { font-size: 10px; font-weight: 800; color: var(--vbn-yellow); margin-bottom: 4px; }
+.vbn-wheel-wedge { fill: rgba(14,22,34,.84); stroke: rgba(119,230,231,.28); stroke-width: 1.4; transition: fill .12s, stroke .12s; }
+.vbn-wheel-sector:hover .vbn-wheel-wedge { fill: rgba(28,46,66,.92); stroke: var(--vbn-cyan); }
+.vbn-wheel-sector.is-active .vbn-wheel-wedge { fill: rgba(255,75,152,.32); stroke: var(--vbn-pink); stroke-width: 2.4; }
+.vbn-wheel-glyph { fill: rgba(226,236,242,.82); pointer-events: none; transition: fill .12s; }
+.vbn-wheel-sector.is-active .vbn-wheel-glyph { fill: #fff; }
+.vbn-wheel-label { fill: #dbe6ea; font-size: 9px; font-weight: 900; letter-spacing: .07em; text-anchor: middle; pointer-events: none; }
+.vbn-wheel-sector.is-active .vbn-wheel-label { fill: var(--vbn-yellow); }
+.vbn-wheel-core { position: absolute; left: 50%; top: 50%; width: 158px; height: 158px; padding: 12px 14px; border-radius: 50%; display: flex; flex-direction: column; justify-content: center; transform: translate(-50%,-50%); text-align: center; pointer-events: auto; }
+.vbn-wheel-core small { display: block; color: var(--vbn-cyan); font-size: 7.5px; font-weight: 900; letter-spacing: .15em; }
+.vbn-wheel-core strong { display: block; margin: 1px 0; font-size: 11px; font-weight: 900; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vbn-wheel-ammo { font-size: 10px; font-weight: 800; color: var(--vbn-yellow); margin-bottom: 4px; font-variant-numeric: tabular-nums; }
 .vbn-wheel-bars { display: flex; flex-direction: column; gap: 2px; margin-bottom: 5px; }
 .vbn-wheel-bars > div { display: flex; align-items: center; gap: 6px; font-size: 8px; font-weight: 900; color: #b5c3c8; }
 .vbn-wheel-bars > div span { width: 24px; text-align: left; }
-.vbn-wheel-bars > div i { flex: 1; height: 4px; background: rgba(255,255,255,.15); overflow: hidden; }
+.vbn-wheel-bars > div i { flex: 1; height: 4px; border-radius: 2px; background: rgba(255,255,255,.15); overflow: hidden; }
 .vbn-wheel-bars > div b { display: block; height: 100%; background: var(--vbn-cyan); }
 .vbn-wheel-variants, .vbn-wheel-atts { display: flex; flex-wrap: wrap; justify-content: center; gap: 3px; margin-bottom: 4px; }
-.vbn-wheel-chip, .vbn-wheel-att { padding: 2px 5px; border: 1px solid rgba(255,255,255,.22); background: rgba(16,24,36,.92); font-size: 7.5px !important; font-weight: 900 !important; letter-spacing: .06em; }
-.vbn-wheel-chip.is-selected { border-color: var(--vbn-pink); background: rgba(255,75,152,.25); color: #fff; }
+.vbn-wheel-chip, .vbn-wheel-att { padding: 2px 5px; border: 1px solid rgba(255,255,255,.22); border-radius: 3px; background: rgba(16,24,36,.92); font-size: 7.5px !important; font-weight: 900 !important; letter-spacing: .06em; }
+.vbn-wheel-chip.is-selected { border-color: var(--vbn-pink); background: rgba(255,75,152,.28); color: #fff; }
 .vbn-wheel-att.is-on { border-color: var(--vbn-cyan); background: rgba(119,230,231,.22); color: var(--vbn-cyan); }
 .vbn-wheel-noatt { font-size: 8px; color: #83949c; letter-spacing: .08em; }
-.vbn-wheel-hint { margin: 2px 0 0; font-size: 7px; color: #9fb0b7; letter-spacing: .06em; line-height: 1.25; }
+.vbn-wheel-hint { margin: 2px 0 0; padding: 5px 13px; border-radius: 99px; border: 1px solid rgba(255,255,255,.16); background: rgba(9,14,22,.88); font-size: 9px; font-weight: 800; color: #c7d5dc; letter-spacing: .1em; line-height: 1.2; text-align: center; }
 
 /* GTA: San Andreas RPG Stats Overlay (no backdrop-filter for WebGL perf) */
 .vbn-sa-stats { position: absolute; left: 3%; top: 158px; z-index: 5; width: min(296px, 86vw); padding: 13px 15px; border: 1px solid rgba(119,230,231,.38); border-left: 3px solid var(--vbn-yellow); background: rgba(9,14,22,.94); box-shadow: 0 12px 32px rgba(0,0,0,.55); pointer-events: auto; }
@@ -773,9 +785,11 @@ body.has-mobile-touch .vbn-game-bottom-left {
   left: max(168px, calc(env(safe-area-inset-left) + 162px));
   top: auto;
   bottom: max(10px, env(safe-area-inset-bottom));
-  width: 88px;
+  width: 86px;
 }
-body.has-mobile-touch .vbn-minimap { height: 74px; }
+body.has-mobile-touch .vbn-minimap-frame { width: 82px; height: 82px; padding: 3px; }
+body.has-mobile-touch .vbn-minimap-compass { inset: -8px; }
+body.has-mobile-touch .vbn-compass-dir { width: 13px; height: 13px; font-size: 7px; }
 body.has-mobile-touch .vbn-map-caption { display: none; }
 body.has-mobile-touch .vbn-touch-quick {
   top: max(48px, calc(env(safe-area-inset-top) + 40px));
@@ -807,15 +821,31 @@ body.has-mobile-touch .vbn-prompt { bottom: 14px; max-width: 240px; font-size: 1
 body.has-mobile-touch .vbn-speed strong { font-size: 32px; }
 
 @media (max-width: 700px) {
-  .vbn-wheel-stage { width: min(360px, 95vw); padding: 10px 12px; }
+  .vbn-wheel-stage { width: min(360px, 95vw); padding: 4px; }
   .vbn-wheel-body { width: min(326px, 88vw); }
-  .vbn-wheel-core { width: 132px; }
+  .vbn-wheel-core { width: 124px; height: 124px; padding: 8px; }
   .vbn-wheel-core strong { font-size: 10px; }
   .vbn-phone { width: min(246px, 78vw); right: 4%; bottom: 18px; }
   .vbn-phone-menu button, .vbn-phone-sub button, .vbn-phone-keys button { min-height: 44px; }
   .vbn-sa-stats { top: 88px; left: 4%; width: min(296px, 92vw); }
 }
 @media (max-height: 520px) {
+  .vbn-game-top-left { top: max(10px, env(safe-area-inset-top)); padding: 4px 14px 4px 0; max-width: min(300px, 44vw); }
+  .vbn-top-bars { margin-top: 5px; padding: 6px 8px; gap: 4px; width: min(210px, 38vw); }
+  .vbn-objective { display: none; }
+  .vbn-mission-tracker { margin-top: 5px; padding: 5px 8px; width: min(220px, 40vw); }
+  .vbn-world-meta { margin-top: 5px; font-size: 8px; }
+  .vbn-game-top-right { top: max(10px, env(safe-area-inset-top)); }
+  .vbn-money strong { font-size: 22px; }
+  .vbn-game-bottom-left { bottom: max(10px, env(safe-area-inset-bottom)); width: 108px; gap: 6px; }
+  .vbn-minimap-frame { width: 92px; height: 92px; padding: 3px; }
+  .vbn-minimap-compass { inset: -8px; }
+  .vbn-compass-dir { width: 14px; height: 14px; font-size: 7px; }
+  .vbn-map-caption { padding: 4px 6px; }
+  .vbn-map-caption small { display: none; }
+  .vbn-map-caption strong { font-size: 9px; }
+  .vbn-game-bottom-right { bottom: max(10px, env(safe-area-inset-bottom)); gap: 10px; }
+  .vbn-speed strong { font-size: 32px; }
   .vbn-touch-stick-zone { width: 144px; height: 144px; bottom: max(8px, env(safe-area-inset-bottom)); }
   .vbn-touch-ring { width: 96px; height: 96px; }
   .vbn-touch-quick { top: max(48px, calc(env(safe-area-inset-top) + 40px)); left: 53%; right: auto; transform: translateX(-50%); gap: 4px; max-width: min(372px, calc(100vw - 380px)); justify-content: center; }
@@ -828,18 +858,18 @@ body.has-mobile-touch .vbn-speed strong { font-size: 32px; }
     left: max(162px, calc(env(safe-area-inset-left) + 156px));
     top: auto;
     bottom: max(10px, env(safe-area-inset-bottom));
-    width: 84px;
+    width: 82px;
   }
-  body.has-mobile-touch .vbn-minimap { height: 70px; }
-  body.has-mobile-touch .vbn-objective { display: none; }
+  body.has-mobile-touch .vbn-minimap-frame { width: 78px; height: 78px; padding: 3px; }
+  body.has-mobile-touch .vbn-map-caption { display: none; }
 }
 
 /* GTA VI Top-Left 3-Bar Status Cluster (Health, Stamina, Focus + Conditional Armor) */
-.vbn-top-bars { display: flex; flex-direction: column; gap: 5px; margin-top: 9px; width: min(244px, 44vw); padding: 8px 10px; border-left: 2px solid rgba(255,255,255,.35); background: rgba(9,15,22,.82); }
+.vbn-top-bars { display: flex; flex-direction: column; gap: 6px; margin-top: 9px; width: min(244px, 44vw); padding: 9px 11px; border: 1px solid rgba(255,255,255,.12); border-left: 2px solid rgba(255,255,255,.45); border-radius: 4px; background: rgba(9,15,22,.86); box-shadow: 0 6px 18px rgba(0,0,0,.42); }
 .vbn-bar-row { display: grid; grid-template-columns: 15px minmax(0, 1fr) 26px; align-items: center; gap: 7px; }
 .vbn-bar-ico { width: 14px; height: 14px; display: grid; place-items: center; }
-.vbn-bar-track { display: block; height: 6px; border-radius: 2px; background: rgba(255,255,255,.14); overflow: hidden; }
-.vbn-bar-track i { display: block; width: 100%; height: 100%; border-radius: 2px; transition: width .12s linear, filter .18s ease; }
+.vbn-bar-track { display: block; height: 7px; border-radius: 3px; background: rgba(255,255,255,.14); overflow: hidden; box-shadow: inset 0 1px 2px rgba(0,0,0,.55); }
+.vbn-bar-track i { display: block; width: 100%; height: 100%; border-radius: 3px; transition: width .12s linear, filter .18s ease; }
 .vbn-bar-val, .vbn-bar-tag { font-size: 9px; font-weight: 900; letter-spacing: .08em; text-align: right; color: #dbe6ea; font-variant-numeric: tabular-nums; }
 .vbn-bar-row.is-health .vbn-bar-ico { color: #38ef7d; }
 .vbn-bar-row.is-health .vbn-bar-track i { background: linear-gradient(90deg, #2ecc71, #38ef7d); }

@@ -83,14 +83,20 @@ export function resolveVehicleWorldCollision(
   colliders: WorldCollider[],
   velocity: THREE.Vector3,
   isHelicopter = false,
+  out?: VehicleCollisionResult,
 ): VehicleCollisionResult {
-  const result: VehicleCollisionResult = {
+  const result: VehicleCollisionResult = out ?? {
     hit: false,
     impactSpeed: 0,
     contact: new THREE.Vector3(),
     normalX: 0,
     normalZ: 0,
   }
+  result.hit = false
+  result.impactSpeed = 0
+  result.contact.set(0, 0, 0)
+  result.normalX = 0
+  result.normalZ = 0
   const fwdX = -Math.sin(heading)
   const fwdZ = -Math.cos(heading)
   const bodyRadius = Math.max(0.5, halfWidth * 0.96)

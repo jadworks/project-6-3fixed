@@ -52,6 +52,8 @@ export class Renderer {
   private camera?: THREE.PerspectiveCamera
   private envTarget?: THREE.WebGLRenderTarget
   private envScene?: THREE.Scene
+  private readonly sizeVec = new THREE.Vector2()
+  private readonly onResize = () => this.resize()
 
   constructor(readonly canvas: HTMLCanvasElement, quality: Quality) {
     this.isSoftwareGl = detectSoftwareWebGL()
@@ -66,7 +68,7 @@ export class Renderer {
     this.gl.toneMappingExposure = 1.08
     this.gl.shadowMap.type = THREE.PCFSoftShadowMap
     this.applyQuality(quality)
-    window.addEventListener('resize', () => this.resize())
+    window.addEventListener('resize', this.onResize)
   }
 
   get shadowMapSize(): number {
@@ -104,7 +106,8 @@ export class Renderer {
     if (this.composer && this.scene === scene && this.camera === camera) return this.composer
     this.scene = scene
     this.camera = camera
-    const size = this.gl.getSize(new THREE.Vector2())
+    const size = this.gl.getSize(this.sizeVec)
+    if (size.x <= 0 || size.y <= 0) return undefined
     this.composer = new EffectComposer(this.gl)
     this.composer.addPass(new RenderPass(scene, camera))
     this.composer.addPass(new ShaderPass({
@@ -122,6 +125,7 @@ export class Renderer {
   resize(): void {
     const w = this.canvas.clientWidth || window.innerWidth
     const h = this.canvas.clientHeight || window.innerHeight
+    if (w <= 0 || h <= 0) return
     this.gl.setSize(w, h, false)
     this.composer?.setSize(w, h)
     if (this.camera) {
@@ -133,6 +137,7 @@ export class Renderer {
   render(scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
     const w = this.canvas.clientWidth || window.innerWidth
     const h = this.canvas.clientHeight || window.innerHeight
+    if (w <= 0 || h <= 0) return
     if (Math.abs(camera.aspect - w / h) > 1e-3) {
       camera.aspect = w / h
       camera.updateProjectionMatrix()
@@ -150,5 +155,13 @@ export class Renderer {
     } catch {
       // Safe fallback in headless/mocked environments
     }
+  }
+
+  dispose(): void {
+    window.removeEventListener('resize', this.onResize)
+    this.bloom?.dispose()
+    this.composer?.dispose()
+    this.envTarget?.dispose()
+    this.gl.dispose()
   }
 }

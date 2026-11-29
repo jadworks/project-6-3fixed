@@ -82,11 +82,11 @@ function sanitizeWeather(value: unknown): CitySave['weather'] {
     : 'sunset'
 }
 
-function sanitizeIdList(value: unknown, maxItems: number): string[] {
+function sanitizeIdList(value: unknown, maxItems: number, maxIdLen = 32): string[] {
   if (!Array.isArray(value)) return []
   const out: string[] = []
   for (const item of value) {
-    if (typeof item === 'string' && VALID_MISSION.test(item) && !out.includes(item)) {
+    if (typeof item === 'string' && item.length <= maxIdLen && VALID_MISSION.test(item) && !out.includes(item)) {
       out.push(item)
       if (out.length >= maxItems) break
     }
@@ -181,10 +181,11 @@ export async function loadCloudPlayerSave(uid: string): Promise<Partial<CitySave
   }
 }
 
-export async function saveCloudPlayerSave(user: User, save: CitySave): Promise<void> {
-  if (!VALID_ID.test(user.uid) || !user.emailVerified) return
-  const path = `players/${user.uid}`
-  const ref = doc(db, 'players', user.uid)
+export function buildPlayerSavePayload(
+  uid: string,
+  displayName: string | null | undefined,
+  save: CitySave,
+): Record<string, unknown> {
   const upgrade = Math.min(3, Math.max(0, Math.floor(Number.isFinite(save.upgrade) ? save.upgrade : 0)))
   const position = sanitizePosition(save.position)
   const inventory = sanitizeInventory(save.inventory, upgrade)
@@ -193,24 +194,24 @@ export async function saveCloudPlayerSave(user: User, save: CitySave): Promise<v
   const weaponArsenal = sanitizeWeaponArsenal(save.weaponArsenal)
   const capturedTurfs = sanitizeCapturedTurfs(save.capturedTurfs)
   const payload: Record<string, unknown> = {
-    uid: user.uid,
-    displayName: sanitizeDisplayName(user.displayName, 60),
+    uid,
+    displayName: sanitizeDisplayName(displayName, 60),
     money: Math.min(1_000_000_000, Math.max(0, Math.floor(Number.isFinite(save.money) ? save.money : 1500))),
     bankBalance: Math.min(1_000_000_000, Math.max(0, Math.floor(Number.isFinite(save.bankBalance) ? save.bankBalance! : 2500))),
     uncleanedLoot: Math.min(1_000_000_000, Math.max(0, Math.floor(Number.isFinite(save.uncleanedLoot) ? save.uncleanedLoot! : 0))),
     health: Math.min(100, Math.max(0, Number.isFinite(save.health) ? save.health : 100)),
-    completed: sanitizeIdList(save.completed, 20),
+    completed: sanitizeIdList(save.completed, 20, 32),
     upgrade,
     muted: Boolean(save.muted),
     weather: sanitizeWeather(save.weather),
-    robbedStores: sanitizeIdList(save.robbedStores, 24),
+    robbedStores: sanitizeIdList(save.robbedStores, 24, 32),
     seenIntro: Boolean(save.seenIntro),
     protagonist: save.protagonist === 'lucia' ? 'lucia' : 'jason',
     partnerBond: Math.min(100, Math.max(0, Number.isFinite(save.partnerBond) ? save.partnerBond! : 32)),
     conductScore: Math.min(100, Math.max(-100, Number.isFinite(save.conductScore) ? save.conductScore! : 0)),
     fuelEnabled: save.fuelEnabled !== false,
-    trunkWeapons: sanitizeIdList(save.trunkWeapons ?? ['carbine', 'pump_shotgun'], 16),
-    tattoos: sanitizeIdList(save.tattoos ?? [], 10),
+    trunkWeapons: sanitizeIdList(save.trunkWeapons ?? ['carbine', 'pump_shotgun'], 16, 24),
+    tattoos: sanitizeIdList(save.tattoos ?? [], 10, 32),
     hairstyle: sanitizeDisplayName(save.hairstyle ?? 'Default Cut', 24),
   }
   if (position) payload.position = position
@@ -219,6 +220,14 @@ export async function saveCloudPlayerSave(user: User, save: CitySave): Promise<v
   if (rpgStats) payload.rpgStats = rpgStats
   if (weaponArsenal) payload.weaponArsenal = weaponArsenal
   if (capturedTurfs) payload.capturedTurfs = capturedTurfs
+  return payload
+}
+
+export async function saveCloudPlayerSave(user: User, save: CitySave): Promise<void> {
+  if (!VALID_ID.test(user.uid) || !user.emailVerified) return
+  const path = `players/${user.uid}`
+  const ref = doc(db, 'players', user.uid)
+  const payload = buildPlayerSavePayload(user.uid, user.displayName, save)
 
   let exists = false
   try {
@@ -250,12 +259,12 @@ export async function saveCloudPlayerSave(user: User, save: CitySave): Promise<v
         hairstyle: payload.hairstyle,
         updatedAt: serverTimestamp(),
       }
-      if (position) updatePayload.position = position
-      if (inventory) updatePayload.inventory = inventory
-      if (heat) updatePayload.heat = heat
-      if (rpgStats) updatePayload.rpgStats = rpgStats
-      if (weaponArsenal) updatePayload.weaponArsenal = weaponArsenal
-      if (capturedTurfs) updatePayload.capturedTurfs = capturedTurfs
+      if (payload.position) updatePayload.position = payload.position
+      if (payload.inventory) updatePayload.inventory = payload.inventory
+      if (payload.heat) updatePayload.heat = payload.heat
+      if (payload.rpgStats) updatePayload.rpgStats = payload.rpgStats
+      if (payload.weaponArsenal) updatePayload.weaponArsenal = payload.weaponArsenal
+      if (payload.capturedTurfs) updatePayload.capturedTurfs = payload.capturedTurfs
       await updateDoc(ref, updatePayload)
     } else {
       await setDoc(ref, {

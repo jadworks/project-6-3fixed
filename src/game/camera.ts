@@ -14,6 +14,10 @@ export class FollowCamera {
   pitch = 0.42
   private distance: number = C.distance
   private readonly focus = new THREE.Vector3()
+  private readonly aim = new THREE.Vector3()
+  private readonly dir = new THREE.Vector3()
+  private readonly shakeOffset = new THREE.Vector3()
+  private readonly ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 })
   private shake = 0
 
   constructor(private readonly physics: Physics, private readonly exclude: RAPIER.Collider) {}
@@ -38,29 +42,32 @@ export class FollowCamera {
     this.yaw -= look.x
     this.pitch = THREE.MathUtils.clamp(this.pitch + look.y, C.minPitch, C.maxPitch)
 
-    const aim = target.clone().add(new THREE.Vector3(0, C.height * 0.45, 0))
-    if (snap) this.focus.copy(aim)
+    this.aim.set(target.x, target.y + C.height * 0.45, target.z)
+    if (snap) this.focus.copy(this.aim)
     else {
       // Follow horizontally a bit tighter than vertically so jumps don't bounce the whole view.
       const k = 1 - Math.exp(-C.follow * frameSeconds)
       const kv = 1 - Math.exp(-C.follow * 0.55 * frameSeconds)
-      this.focus.x += (aim.x - this.focus.x) * k
-      this.focus.z += (aim.z - this.focus.z) * k
-      this.focus.y += (aim.y - this.focus.y) * kv
+      this.focus.x += (this.aim.x - this.focus.x) * k
+      this.focus.z += (this.aim.z - this.focus.z) * k
+      this.focus.y += (this.aim.y - this.focus.y) * kv
     }
 
-    const dir = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch))
+    this.dir.set(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch))
     let wanted: number = C.distance
-    const hit = this.physics.world.castRay(new RAPIER.Ray(this.focus, dir), C.distance, true, undefined, undefined, this.exclude)
+    this.ray.origin = { x: this.focus.x, y: this.focus.y, z: this.focus.z }
+    this.ray.dir = { x: this.dir.x, y: this.dir.y, z: this.dir.z }
+    const hit = this.physics.world.castRay(this.ray, C.distance, true, undefined, undefined, this.exclude)
     if (hit) wanted = Math.max(1.2, hit.timeOfImpact - 0.35)
     // Pull in instantly when blocked, ease back out when clear.
     this.distance = wanted < this.distance || snap ? wanted : THREE.MathUtils.damp(this.distance, wanted, 4, frameSeconds)
 
-    this.camera.position.copy(this.focus).addScaledVector(dir, this.distance)
+    this.camera.position.copy(this.focus).addScaledVector(this.dir, this.distance)
     this.camera.lookAt(this.focus)
     if (this.shake > 0 && !reducedMotion) {
       const s = this.shake * this.shake * 0.35
-      this.camera.position.add(new THREE.Vector3((Math.random() - 0.5) * s, (Math.random() - 0.5) * s, (Math.random() - 0.5) * s))
+      this.shakeOffset.set((Math.random() - 0.5) * s, (Math.random() - 0.5) * s, (Math.random() - 0.5) * s)
+      this.camera.position.add(this.shakeOffset)
     }
     this.shake = Math.max(0, this.shake - frameSeconds * 2.5)
   }

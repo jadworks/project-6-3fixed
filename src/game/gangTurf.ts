@@ -521,10 +521,10 @@ export class GangTurfSystem {
         npc.root.rotation.y = angleDamp(npc.root.rotation.y, Math.atan2(dx, dz), 6, dt)
         npc.phase += dt * 3.5
       } else {
-        // Rival gangsters: patrol until player enters war/combat range
+        // Rival gangsters: patrol peacefully until provoked or a Turf War is active
         const zone = this.zones.find(z => z.id === npc.zoneId)
         const distToPlayer = Math.hypot(playerPos.x - npc.root.position.x, playerPos.z - npc.root.position.z)
-        const hostile = Boolean(zone?.warActive) || distToPlayer < 14
+        const hostile = Boolean(zone?.warActive) || (zone?.provokedKills ?? 0) > 0
         if (hostile && distToPlayer < 45) {
           const dx = playerPos.x - npc.root.position.x
           const dz = playerPos.z - npc.root.position.z

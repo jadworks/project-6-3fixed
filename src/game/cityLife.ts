@@ -237,6 +237,13 @@ export class CityLife {
   private readonly lootGeo = new THREE.BoxGeometry(0.38, 0.16, 0.24)
   private readonly lootCashMat = new THREE.MeshBasicMaterial({ color: '#5df2a5' })
   private readonly lootAmmoMat = new THREE.MeshBasicMaterial({ color: '#ffcf5c' })
+  private readonly _eyeTarget = new THREE.Vector3()
+  private readonly _eyeFrom = new THREE.Vector3()
+  private readonly _muzzle = new THREE.Vector3()
+  private readonly _missTarget = new THREE.Vector3()
+  private readonly _emitPos = new THREE.Vector3()
+  private readonly _dirScratch = new THREE.Vector3()
+  private readonly _traceDelta = new THREE.Vector3()
 
   constructor(scene: THREE.Scene) {
     this.group.name = 'City life'
@@ -416,8 +423,8 @@ export class CityLife {
     const level = levelOf(wanted)
     const rangeMult = THREE.MathUtils.clamp(recognition?.rangeMult ?? 1, 0.35, 1.4)
     const fovMult = THREE.MathUtils.clamp(recognition?.fovMult ?? 1, 0.45, 1.3)
-    const eyeTarget = new THREE.Vector3(playerPos.x, playerPos.y + 1.25, playerPos.z)
-    const eyeFrom = new THREE.Vector3()
+    const eyeTarget = this._eyeTarget.set(playerPos.x, playerPos.y + 1.25, playerPos.z)
+    const eyeFrom = this._eyeFrom
     const cosCop = Math.cos((55 * fovMult * Math.PI) / 180)
     const cosCar = Math.cos((50 * fovMult * Math.PI) / 180)
     const copRange = 34 * rangeMult
@@ -456,8 +463,8 @@ export class CityLife {
     const rangeMult = THREE.MathUtils.clamp(recognition?.rangeMult ?? 1, 0.35, 1.4)
     const fovMult = THREE.MathUtils.clamp(recognition?.fovMult ?? 1, 0.45, 1.3)
     const units: PoliceRadarUnit[] = []
-    const eyeTarget = new THREE.Vector3(playerPos.x, playerPos.y + 1.25, playerPos.z)
-    const eyeFrom = new THREE.Vector3()
+    const eyeTarget = this._eyeTarget.set(playerPos.x, playerPos.y + 1.25, playerPos.z)
+    const eyeFrom = this._eyeFrom
     const copFovDeg = Math.round(110 * fovMult)
     const carFovDeg = Math.round(100 * fovMult)
     const cosCop = Math.cos((55 * fovMult * Math.PI) / 180)
@@ -733,7 +740,7 @@ export class CityLife {
       const dz = Math.abs(vehiclePos.z - block.position.z)
       if (dx < 8.6 && dz < 1.8) {
         this.spikeCooldowns[i] = 5
-        this.emit(vehiclePos.clone().add(new THREE.Vector3(0, 0.35, 0)), '#ffe49e', 6, false)
+        this.emit(this._emitPos.set(vehiclePos.x, vehiclePos.y + 0.35, vehiclePos.z), '#ffe49e', 6, false)
         return true
       }
     }
@@ -775,7 +782,7 @@ export class CityLife {
       person.reportTimer = 0
       if (person.witnessMarker) person.witnessMarker.visible = false
       if (person.witnessPhone) person.witnessPhone.visible = false
-      this.intimidateWitnesses(person.root.position, new THREE.Vector3(0, 0, 1), true)
+      this.intimidateWitnesses(person.root.position, this._dirScratch.set(0, 0, 1), true)
     } else if (opts.startedWitness) {
       person.witnessState = 'reporting'
       person.reportTimer = 0
@@ -840,16 +847,19 @@ export class CityLife {
   /** Raycast distance from camera/reticle ray to nearest standing NPC or officer for third-person aim alignment. */
   raycastTargetDistance(origin: THREE.Vector3, direction: THREE.Vector3, maxRange: number): number {
     let best = maxRange
-    for (const person of [...this.people, ...this.officers]) {
-      if (!person.active || person.dead || person.down > 0) continue
-      const x = person.root.position.x - origin.x
-      const y = person.root.position.y + 1.15 - origin.y
-      const z = person.root.position.z - origin.z
-      const proj = x * direction.x + y * direction.y + z * direction.z
-      if (proj < 0.5 || proj > best) continue
-      const perpSq = x * x + y * y + z * z - proj * proj
-      if (perpSq <= 0.62 * 0.62) {
-        best = Math.min(best, proj)
+    for (let groupIdx = 0; groupIdx < 2; groupIdx += 1) {
+      const list = groupIdx === 0 ? this.people : this.officers
+      for (const person of list) {
+        if (!person.active || person.dead || person.down > 0) continue
+        const x = person.root.position.x - origin.x
+        const y = person.root.position.y + 1.15 - origin.y
+        const z = person.root.position.z - origin.z
+        const proj = x * direction.x + y * direction.y + z * direction.z
+        if (proj < 0.5 || proj > best) continue
+        const perpSq = x * x + y * y + z * z - proj * proj
+        if (perpSq <= 0.62 * 0.62) {
+          best = Math.min(best, proj)
+        }
       }
     }
     return best
@@ -925,7 +935,7 @@ export class CityLife {
           velocity.z += nz * rel * 0.28
           car.crash = Math.max(car.crash, car.role === 'military' ? 0.9 : 2.8)
           car.speed *= 0.25
-          this.emit(car.root.position.clone().add(new THREE.Vector3(0, 1.1, 0)), '#ffb25f', 4, false)
+          this.emit(this._emitPos.set(car.root.position.x, car.root.position.y + 1.1, car.root.position.z), '#ffb25f', 4, false)
           hitTraffic = true
         }
       } else {
@@ -946,7 +956,7 @@ export class CityLife {
           block.visible = false
           this.barrierCooldowns[i] = 6
           velocity.multiplyScalar(0.72)
-          this.emit(block.position.clone().add(new THREE.Vector3(0, 1, 0)), '#ffaa55', 8, true)
+          this.emit(this._emitPos.set(block.position.x, block.position.y + 1, block.position.z), '#ffaa55', 8, true)
           hitRoadblock = true
           maxImpact = Math.max(maxImpact, speed * 0.7)
         } else {
@@ -1061,27 +1071,30 @@ export class CityLife {
     if (!Number.isFinite(range) || range <= 0 || !Number.isFinite(length) || length < 1e-6) {
       return { hit: false, hitType: 'none', zone: 'torso', distance: 0, point: origin.clone(), critical: false, armorBroken: false, killed: false, nonLethal: false }
     }
-    const dir = direction.clone().multiplyScalar(1 / length)
+    const dir = this._dirScratch.copy(direction).multiplyScalar(1 / length)
     let nearest = this.worldColliders.length > 0 ? worldRayDistance(origin, dir, this.worldColliders, range) : range
     let target: Pedestrian | undefined
     let hitZone: HitZone = 'torso'
     const zones: Array<[number, number, HitZone]> = [[0.45, 0.32, 'limb'], [1.08, 0.48, 'torso'], [1.75, 0.31, 'head']]
 
-    for (const person of [...this.people, ...this.officers]) {
-      if (!person.active || person.down > 0) continue
-      for (const [height, radius, zone] of zones) {
-        const x = person.root.position.x - origin.x
-        const y = person.root.position.y + height - origin.y
-        const z = person.root.position.z - origin.z
-        const projected = x * dir.x + y * dir.y + z * dir.z
-        const perpendicularSq = x * x + y * y + z * z - projected * projected
-        if (perpendicularSq > radius * radius) continue
-        const halfChord = Math.sqrt(Math.max(0, radius * radius - perpendicularSq))
-        const entry = Math.max(0, projected - halfChord)
-        if (projected + halfChord >= 0 && entry <= nearest) {
-          nearest = entry
-          target = person
-          hitZone = zone
+    for (let groupIdx = 0; groupIdx < 2; groupIdx += 1) {
+      const list = groupIdx === 0 ? this.people : this.officers
+      for (const person of list) {
+        if (!person.active || person.down > 0) continue
+        for (const [height, radius, zone] of zones) {
+          const x = person.root.position.x - origin.x
+          const y = person.root.position.y + height - origin.y
+          const z = person.root.position.z - origin.z
+          const projected = x * dir.x + y * dir.y + z * dir.z
+          const perpendicularSq = x * x + y * y + z * z - projected * projected
+          if (perpendicularSq > radius * radius) continue
+          const halfChord = Math.sqrt(Math.max(0, radius * radius - perpendicularSq))
+          const entry = Math.max(0, projected - halfChord)
+          if (projected + halfChord >= 0 && entry <= nearest) {
+            nearest = entry
+            target = person
+            hitZone = zone
+          }
         }
       }
     }
@@ -1143,19 +1156,22 @@ export class CityLife {
     damage: number,
     disarm = false,
   ): { hit: boolean; hitCop: boolean; killed: boolean; disarmed: boolean } {
-    const dir = direction.clone().setY(0).normalize()
+    const dir = this._dirScratch.set(direction.x, 0, direction.z).normalize()
     let best: Pedestrian | undefined
     let bestDist = 2.65
-    for (const person of [...this.people, ...this.officers]) {
-      if (!person.active || person.down > 0) continue
-      const dx = person.root.position.x - origin.x
-      const dz = person.root.position.z - origin.z
-      const dist = Math.hypot(dx, dz)
-      if (dist > bestDist) continue
-      const dot = dist < 0.2 ? 1 : (dx * dir.x + dz * dir.z) / dist
-      if (dot < 0.2) continue
-      bestDist = dist
-      best = person
+    for (let groupIdx = 0; groupIdx < 2; groupIdx += 1) {
+      const list = groupIdx === 0 ? this.people : this.officers
+      for (const person of list) {
+        if (!person.active || person.down > 0) continue
+        const dx = person.root.position.x - origin.x
+        const dz = person.root.position.z - origin.z
+        const dist = Math.hypot(dx, dz)
+        if (dist > bestDist) continue
+        const dot = dist < 0.2 ? 1 : (dx * dir.x + dz * dir.z) / dist
+        if (dot < 0.2) continue
+        bestDist = dist
+        best = person
+      }
     }
     if (!best) return { hit: false, hitCop: false, killed: false, disarmed: false }
     let disarmed = false
@@ -1183,18 +1199,21 @@ export class CityLife {
     this.emit(origin, '#fff2aa', 12, false)
     let peopleHit = 0
     let copsDown = 0
-    for (const person of [...this.people, ...this.officers]) {
-      if (!person.active) continue
-      const dx = person.root.position.x - origin.x
-      const dz = person.root.position.z - origin.z
-      const dist = Math.hypot(dx, dz)
-      if (dist > radius) continue
-      const ratio = 1 - dist / Math.max(1, radius)
-      person.hp = Math.max(0, person.hp - damage * ratio)
-      this.hitPerson(person, origin, 10 * Math.max(0.4, ratio))
-      person.down = Math.max(person.down, 4 + ratio * 6)
-      peopleHit += 1
-      if (person.police) copsDown += 1
+    for (let groupIdx = 0; groupIdx < 2; groupIdx += 1) {
+      const list = groupIdx === 0 ? this.people : this.officers
+      for (const person of list) {
+        if (!person.active) continue
+        const dx = person.root.position.x - origin.x
+        const dz = person.root.position.z - origin.z
+        const dist = Math.hypot(dx, dz)
+        if (dist > radius) continue
+        const ratio = 1 - dist / Math.max(1, radius)
+        person.hp = Math.max(0, person.hp - damage * ratio)
+        this.hitPerson(person, origin, 10 * Math.max(0.4, ratio))
+        person.down = Math.max(person.down, 4 + ratio * 6)
+        peopleHit += 1
+        if (person.police) copsDown += 1
+      }
     }
     for (const car of this.vehicles) {
       if (!car.root.visible) continue
@@ -1203,7 +1222,7 @@ export class CityLife {
       if (dx * dx + dz * dz <= (radius + 2.5) ** 2) {
         car.crash = Math.max(car.crash, 4.5)
         car.speed *= 0.15
-        this.emit(car.root.position.clone().add(new THREE.Vector3(0, 1.3, 0)), '#ff7e47', 6, true)
+        this.emit(this._emitPos.set(car.root.position.x, car.root.position.y + 1.3, car.root.position.z), '#ff7e47', 6, true)
       }
     }
     return { peopleHit, copsDown }
@@ -1234,14 +1253,17 @@ export class CityLife {
     this.startle(position)
     let hit = 0
     const strength = THREE.MathUtils.clamp(force, 1, 16)
-    for (const person of [...this.people, ...this.officers]) {
-      if (!person.active || person.hitLock > 0 || person.down > 0) continue
-      const dx = person.root.position.x - position.x
-      const dy = person.root.position.y + 1 - position.y
-      const dz = person.root.position.z - position.z
-      if (dx * dx + dy * dy + dz * dz <= (radius + 0.45) ** 2) {
-        this.hitPerson(person, position, strength, strength > 7 ? 'torso' : 'leg', strength >= 9)
-        hit += 1
+    for (let groupIdx = 0; groupIdx < 2; groupIdx += 1) {
+      const list = groupIdx === 0 ? this.people : this.officers
+      for (const person of list) {
+        if (!person.active || person.hitLock > 0 || person.down > 0) continue
+        const dx = person.root.position.x - position.x
+        const dy = person.root.position.y + 1 - position.y
+        const dz = person.root.position.z - position.z
+        if (dx * dx + dy * dy + dz * dz <= (radius + 0.45) ** 2) {
+          this.hitPerson(person, position, strength, strength > 7 ? 'torso' : 'leg', strength >= 9)
+          hit += 1
+        }
       }
     }
     for (const car of this.vehicles) {
@@ -1249,7 +1271,7 @@ export class CityLife {
       const dx = car.root.position.x - position.x
       const dz = car.root.position.z - position.z
       if (Math.abs(position.y - car.root.position.y) < radius + 2 && dx * dx + dz * dz < (radius + 2) ** 2) {
-        if (car.crash <= 0) this.emit(car.root.position.clone().add(new THREE.Vector3(0, 1.1, 0)), '#ffb25f', 4, false)
+        if (car.crash <= 0) this.emit(this._emitPos.set(car.root.position.x, car.root.position.y + 1.1, car.root.position.z), '#ffb25f', 4, false)
         car.crash = Math.max(car.crash, 2.5 + strength * 0.16)
         car.speed *= 0.35
       }
@@ -1286,7 +1308,9 @@ export class CityLife {
     // Units remain in Searching/staging state until dispatchLatency expires — zero instant damage before arrival.
     if (this.policeResponseEta > 0) return 0
     let damage = 0
-    const target = new THREE.Vector3(player.x, player.y + 1.2, player.z)
+    const target = this._eyeTarget.set(player.x, player.y + 1.2, player.z)
+    const muzzle = this._muzzle
+    const missTarget = this._missTarget
     const evasionPenalty = (motion?.sprinting ? 0.74 : 1) * (motion?.crouching ? 0.78 : 1) * (motion?.inVehicle ? 0.75 : 1)
 
     for (const officer of this.officers) {
@@ -1297,7 +1321,7 @@ export class CityLife {
       const distSq = dx * dx + dz * dz
       const maxRange = 19 + level * 2
       if (officer.fire <= 0 && distSq < maxRange * maxRange && Math.abs(player.y) < 9) {
-        const muzzle = officer.root.position.clone().add(new THREE.Vector3(0, 1.38, 0))
+        muzzle.set(officer.root.position.x, officer.root.position.y + 1.38, officer.root.position.z)
         const blocked = this.worldColliders.length > 0 && !hasLineOfSight(muzzle, target, this.worldColliders)
         officer.fire = Math.max(0.85, 2.05 - level * 0.2) + this.random() * 0.65
         if (blocked) continue
@@ -1309,7 +1333,7 @@ export class CityLife {
           this.addTrace(muzzle, target, true)
           damage += 1.65 + level * 0.42
         } else {
-          const missTarget = target.clone().add(new THREE.Vector3((this.random() - 0.5) * 2.2, (this.random() - 0.5) * 0.9, (this.random() - 0.5) * 2.2))
+          missTarget.set(target.x + (this.random() - 0.5) * 2.2, target.y + (this.random() - 0.5) * 0.9, target.z + (this.random() - 0.5) * 2.2)
           this.addTrace(muzzle, missTarget, true)
         }
       }
@@ -1323,7 +1347,7 @@ export class CityLife {
       const distSq = dx * dx + dz * dz
       const maxRange = car.role === 'military' ? 28 : car.role === 'swat' ? 22 : 17
       if (car.fire <= 0 && distSq < maxRange * maxRange && Math.abs(player.y) < 8) {
-        const muzzle = car.root.position.clone().add(new THREE.Vector3(0, car.role === 'military' ? 2.1 : 1.45, 0))
+        muzzle.set(car.root.position.x, car.root.position.y + (car.role === 'military' ? 2.1 : 1.45), car.root.position.z)
         const blocked = this.worldColliders.length > 0 && !hasLineOfSight(muzzle, target, this.worldColliders)
         car.fire = car.role === 'military' ? 1.7 : car.role === 'swat' ? 2.05 : 2.35 + this.random() * 0.9
         if (blocked) continue
@@ -1337,7 +1361,7 @@ export class CityLife {
             damage += (car.role === 'swat' ? 3.2 : 1.95) + level * 0.22
           }
         } else {
-          const missTarget = target.clone().add(new THREE.Vector3((this.random() - 0.5) * 2.4, (this.random() - 0.5) * 1.0, (this.random() - 0.5) * 2.4))
+          missTarget.set(target.x + (this.random() - 0.5) * 2.4, target.y + (this.random() - 0.5) * 1.0, target.z + (this.random() - 0.5) * 2.4)
           this.addTrace(muzzle, missTarget, true)
         }
       }
@@ -1348,7 +1372,7 @@ export class CityLife {
       const dx = this.helicopter.position.x - player.x
       const dz = this.helicopter.position.z - player.z
       if (this.heliFire <= 0 && dx * dx + dz * dz < 32 * 32) {
-        const muzzle = this.helicopter.position.clone().add(new THREE.Vector3(0, -0.5, 0))
+        muzzle.set(this.helicopter.position.x, this.helicopter.position.y - 0.5, this.helicopter.position.z)
         const blocked = this.worldColliders.length > 0 && !hasLineOfSight(muzzle, target, this.worldColliders)
         this.heliFire = level >= 5 ? 2.0 : 2.5
         if (!blocked) {
@@ -1356,7 +1380,7 @@ export class CityLife {
             this.addTrace(muzzle, target, true)
             damage += 3.2 + (level - 4) * 0.75
           } else {
-            const missTarget = target.clone().add(new THREE.Vector3((this.random() - 0.5) * 2.6, -0.3, (this.random() - 0.5) * 2.6))
+            missTarget.set(target.x + (this.random() - 0.5) * 2.6, target.y - 0.3, target.z + (this.random() - 0.5) * 2.6)
             this.addTrace(muzzle, missTarget, true)
           }
         }
@@ -1819,7 +1843,7 @@ export class CityLife {
     person.hitLock = 0.6
     person.danger.copy(from)
     person.flee = person.police ? 0 : 7
-    this.emit(person.root.position.clone().add(new THREE.Vector3(0, 1.2, 0)), '#ffddaa', 5, false)
+    this.emit(this._emitPos.set(person.root.position.x, person.root.position.y + 1.2, person.root.position.z), '#ffddaa', 5, false)
   }
 
   private makeTraffic(): void {
@@ -2024,7 +2048,7 @@ export class CityLife {
     if (car.crash > 0) {
       targetSpeed = 0
       if (car.smoke <= 0) {
-        this.emit(pos.clone().add(new THREE.Vector3(0, 1.3, 0)), '#a69d91', 2, true)
+        this.emit(this._emitPos.set(pos.x, pos.y + 1.3, pos.z), '#a69d91', 2, true)
         car.smoke = 0.24
       }
     }
@@ -2190,7 +2214,7 @@ export class CityLife {
 
   private addTrace(start: THREE.Vector3, end: THREE.Vector3, police: boolean): void {
     const trace = this.traces[this.traceCursor++ % TRACE_COUNT]
-    const delta = end.clone().sub(start)
+    const delta = this._traceDelta.subVectors(end, start)
     const length = delta.length()
     if (length < 0.01) return
     trace.mesh.position.copy(start).addScaledVector(delta, 0.5)
